@@ -19,5 +19,8 @@ smoke_test/
 .pi_brain/
 .pi_tmp/
 
+# Local keyring copies (the live one lives in ~/.llama-p2p/)
+/trusted_keys.json
+
 # Torrent metadata
 *.torrent
