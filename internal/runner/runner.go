@@ -109,9 +109,16 @@ func ResolveBinary(explicit string) (string, error) {
 		sought, strings.Join(searched, "\n  "), base, EnvBin)
 }
 
+// isExecutable reports whether p is a runnable binary. On Windows any
+// non-directory file is acceptable (the .exe extension is enforced by the
+// glob itself). On Unix the file must carry at least one executable bit, so
+// shared libraries (.so, .dylib) and stray data files are never selected.
 func isExecutable(p string) bool {
 	fi, err := os.Stat(p)
 	if err != nil || fi.IsDir() {
+		return false
+	}
+	if runtime.GOOS != "windows" && fi.Mode()&0111 == 0 {
 		return false
 	}
 	return true
@@ -126,14 +133,18 @@ func commonInstallGlobs(base string) []string {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
+	// Match exact executable names only: `<name>.exe` on Windows, bare `<name>`
+	// on Unix. A trailing `*` would also match sibling artifacts such as
+	// llama-server-impl.dll / .pdb / .lib (Windows) or .so / .dylib (Unix),
+	// which are not runnable and would fail at exec time.
 	var pats []string
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {
 		pats = append(pats,
-			filepath.ToSlash(filepath.Join(home, ".docker", "bin", "inference", name+"*")),
-			filepath.ToSlash(filepath.Join(home, ".lmstudio", "extensions", "backends", "*", name+"*")),
-			filepath.ToSlash(filepath.Join(home, ".local", "bin", name+"*")),
-			filepath.ToSlash(filepath.Join(home, "bin", name+"*")),
+			filepath.ToSlash(filepath.Join(home, ".docker", "bin", "inference", name+ext)),
+			filepath.ToSlash(filepath.Join(home, ".lmstudio", "extensions", "backends", "*", name+ext)),
+			filepath.ToSlash(filepath.Join(home, ".local", "bin", name+ext)),
+			filepath.ToSlash(filepath.Join(home, "bin", name+ext)),
 		)
 	}
 	switch runtime.GOOS {
@@ -156,6 +167,7 @@ func commonInstallGlobs(base string) []string {
 	}
 	return pats
 }
+
 
 
 type LaunchConfig struct {
