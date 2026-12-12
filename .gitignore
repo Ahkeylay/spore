@@ -1,0 +1,23 @@
+# Secrets & signing keys
+*.pem
+*.key
+
+# Build artifacts
+*.exe
+llama-p2p
+dist/
+
+# Test / scratch output
+test-download/
+smoke_test/
+
+# Local databases / state
+*.db
+.torrent.bolt.db*
+
+# Agent / harness scratch
+.pi_brain/
+.pi_tmp/
+
+# Torrent metadata
+*.torrent

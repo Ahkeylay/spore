@@ -1,0 +1,606 @@
+package swarm
+
+import (
+	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/bencode"
+	"golang.org/x/time/rate"
+
+	"llama-p2p/internal/gguf"
+	"llama-p2p/internal/manifest"
+)
+
+type Config struct {
+	SaveDir       string
+	ListenPort    int
+	MaxUploadKBps int // 0 = unlimited
+	Seed          bool
+}
+
+type Engine struct {
+	client  *torrent.Client
+	saveDir string
+	seed    bool
+}
+
+type PullResult struct {
+	Torrent          *torrent.Torrent
+	Selection        gguf.Selection
+	LocalPrimaryPath string
+	LocalMMProjPath  string
+	LocalFiles       map[string]string // manifest/torrent rel path -> local disk path
+}
+
+func NewEngine(cfg Config) (*Engine, error) {
+	if err := os.MkdirAll(cfg.SaveDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	tcfg := torrent.NewDefaultClientConfig()
+	tcfg.DataDir = cfg.SaveDir
+	tcfg.Seed = cfg.Seed
+	tcfg.NoUpload = !cfg.Seed
+	if cfg.ListenPort > 0 {
+		tcfg.ListenPort = cfg.ListenPort
+	}
+	if cfg.MaxUploadKBps > 0 {
+		bps := cfg.MaxUploadKBps * 1024
+		burst := bps
+		if burst < 256*1024 {
+			burst = 256 * 1024
+		}
+		tcfg.UploadRateLimiter = rate.NewLimiter(rate.Limit(bps), burst)
+	}
+
+	cl, err := torrent.NewClient(tcfg)
+	if err != nil {
+		return nil, fmt.Errorf("start torrent engine: %w", err)
+	}
+
+	return &Engine{
+		client:  cl,
+		saveDir: cfg.SaveDir,
+		seed:    cfg.Seed,
+	}, nil
+}
+
+func (e *Engine) Close() {
+	if e.client != nil {
+		e.client.Close()
+	}
+}
+
+// Client exposes the underlying torrent client for advanced use (e.g. seed-cache
+// adding torrents with custom per-torrent storage).
+func (e *Engine) Client() *torrent.Client {
+	return e.client
+}
+
+// AddRawSpec adds a fully-formed TorrentSpec (possibly carrying custom storage)
+// and blocks until its info dict is available or ctx is done.
+func AddRawSpec(ctx context.Context, cl *torrent.Client, spec *torrent.TorrentSpec) (*torrent.Torrent, error) {
+	t, _, err := cl.AddTorrentSpec(spec)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-t.GotInfo():
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return t, nil
+}
+
+// RebuildLocalInfo reconstructs the exact hybrid (BEP-52) info dict of a
+// manifest's swarm from files already on disk, producing a torrent spec that
+// needs no DHT metadata exchange — the point of seed-cache. It reproduces the
+// mint byte-for-byte: the same bencode key order, the v2-only fields (meta
+// version, file tree, merkle pieces roots), and BEP-47 .pad alignment, so the
+// SHA-1 of the info dict equals the manifest's magnet btih.
+//
+// byName maps lowercase filename -> candidate local files (name/size/path) as
+// collected by the seed-cache scan. The caller must have SHA-256 verified each
+// matched record before calling; any missing file or size mismatch is an error.
+func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]LocalFileCandidate) ([]byte, string, error) {
+	recs := make([]manifest.FileRecord, len(p.Files))
+	copy(recs, p.Files)
+	sort.Slice(recs, func(i, j int) bool { return recs[i].Path < recs[j].Path })
+	if len(recs) == 0 {
+		return nil, "", fmt.Errorf("manifest has no files")
+	}
+
+	type part struct {
+		abs  string
+		size int64
+		seg  []string
+	}
+	var parts []part
+	for _, r := range recs {
+		name := strings.ToLower(path.Base(filepath.FromSlash(r.Path)))
+		var hit *LocalFileCandidate
+		for i := range byName[name] {
+			if byName[name][i].Size == r.Size {
+				hit = &byName[name][i]
+				break
+			}
+		}
+		if hit == nil {
+			return nil, "", fmt.Errorf("local file for %s (%d bytes) not found under scan root", r.Path, r.Size)
+		}
+		parts = append(parts, part{
+			abs:  hit.Path,
+			size: r.Size,
+			seg:  strings.Split(filepath.ToSlash(r.Path), "/"),
+		})
+	}
+
+	pieceLength := p.PieceLength
+	if pieceLength <= 0 {
+		var total int64
+		for _, r := range recs {
+			total += r.Size
+		}
+		pieceLength = ChoosePieceLength(total)
+	}
+	if pieceLength < bep52BlockSize || (pieceLength&(pieceLength-1)) != 0 {
+		return nil, "", fmt.Errorf("piece length %d must be a power of 2 >= %d", pieceLength, bep52BlockSize)
+	}
+
+	// BEP-52 merkle machinery — identical constants/helpers to the mint path.
+	blocksPerPiece := int(pieceLength / bep52BlockSize)
+	pieceDepth := log2Int(blocksPerPiece)
+	zeroHashes := buildZeroHashes(32)
+	fileTree := make(map[string]any)
+	pieceLayers := make(map[string]string)
+
+	v1 := sha1.New()
+	var pieces []byte
+	var v1BufLen int64
+	flush := func() {
+		if v1BufLen > 0 {
+			pieces = append(pieces, v1.Sum(nil)...)
+			v1.Reset()
+			v1BufLen = 0
+		}
+	}
+	feed := func(b []byte) {
+		for len(b) > 0 {
+			rem := pieceLength - v1BufLen
+			take := int64(len(b))
+			if take > rem {
+				take = rem
+			}
+			v1.Write(b[:take])
+			v1BufLen += take
+			b = b[take:]
+			if v1BufLen == pieceLength {
+				flush()
+			}
+		}
+	}
+	zero := make([]byte, bep52BlockSize)
+	blockBuf := make([]byte, bep52BlockSize)
+
+	var v1Files []map[string]any
+	for i, pt := range parts {
+		f, err := os.Open(pt.abs)
+		if err != nil {
+			return nil, "", err
+		}
+		var read int64
+		var pieceRoots [][32]byte
+		curBlocks := make([][32]byte, 0, blocksPerPiece)
+		for {
+			n, rerr := io.ReadFull(f, blockBuf)
+			if n > 0 {
+				chunk := blockBuf[:n]
+				read += int64(n)
+				feed(chunk)
+				curBlocks = append(curBlocks, sha256.Sum256(chunk))
+				if len(curBlocks) == blocksPerPiece {
+					pieceRoots = append(pieceRoots, merkleRoot(curBlocks, 0, zeroHashes))
+					curBlocks = curBlocks[:0]
+				}
+			}
+			if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+				break
+			}
+			if rerr != nil {
+				f.Close()
+				return nil, "", rerr
+			}
+		}
+		f.Close()
+		if read != pt.size {
+			return nil, "", fmt.Errorf("%s: read %d bytes, expected %d", strings.Join(pt.seg, "/"), read, pt.size)
+		}
+
+		var fileRoot [32]byte
+		hasRoot := read > 0
+		if hasRoot {
+			if read <= pieceLength {
+				fileRoot = merkleRoot(curBlocks, 0, zeroHashes)
+			} else {
+				if len(curBlocks) > 0 {
+					for len(curBlocks) < blocksPerPiece {
+						curBlocks = append(curBlocks, zeroHashes[0])
+					}
+					pieceRoots = append(pieceRoots, merkleRoot(curBlocks, 0, zeroHashes))
+				}
+				layerBytes := make([]byte, 0, len(pieceRoots)*32)
+				for _, pr := range pieceRoots {
+					layerBytes = append(layerBytes, pr[:]...)
+				}
+				fileRoot = merkleRoot(pieceRoots, pieceDepth, zeroHashes)
+				pieceLayers[string(fileRoot[:])] = string(layerBytes)
+			}
+		}
+		insertFileTree(fileTree, pt.seg, read, fileRoot, hasRoot)
+
+		// Collect the v1 files list (with BEP-47 padding) regardless of layout;
+		// the layout decision (single-file "length" vs multi-file "files") is made
+		// below by matching the manifest's known infohash.
+		v1Files = append(v1Files, map[string]any{"length": read, "path": pt.seg})
+		isLast := i == len(parts)-1
+		if !isLast && v1BufLen > 0 {
+			padLen := pieceLength - v1BufLen
+			v1Files = append(v1Files, map[string]any{
+				"attr":   "p",
+				"length": padLen,
+				"path":   []string{".pad", strconv.FormatInt(padLen, 10)},
+			})
+			rem := padLen
+			for rem > 0 {
+				step := int64(len(zero))
+				if rem < step {
+					step = rem
+				}
+				feed(zero[:step])
+				rem -= step
+			}
+		}
+	}
+	flush()
+
+	// The mint chose single-file ("length") vs multi-file ("files") layout based
+	// on whether its root was a file or a directory, and used filepath.Base of
+	// that root as the info "name". The manifest records the result in the
+	// magnet's dn= parameter (buildHybridMagnet uses filepath.Base(absRoot)),
+	// so recover the root name from there. Try both layouts and keep the one
+	// whose SHA-1 equals the manifest's known infohash_v1.
+	dn := magnetDisplayName(p.Magnet)
+	rootNames := []string{dn, deriveMintRootName(recs, true), deriveMintRootName(recs, false)}
+	seenName := map[string]bool{}
+	var lastErr error
+	for _, layout := range []string{"single", "multi"} {
+		for _, rootName := range rootNames {
+			if rootName == "" || seenName[rootName+layout] {
+				continue
+			}
+			seenName[rootName+layout] = true
+			infoMap := map[string]any{
+				"name":         rootName,
+				"meta version": int64(2),
+				"piece length": pieceLength,
+				"pieces":       string(pieces),
+				"file tree":    fileTree,
+			}
+			if layout == "single" {
+				infoMap["length"] = parts[0].size
+			} else {
+				infoMap["files"] = v1Files
+			}
+			infoBytes, err := bencode.Marshal(infoMap)
+			if err != nil {
+				lastErr = fmt.Errorf("bencode rebuilt info: %w", err)
+				continue
+			}
+			computed := sha1.Sum(infoBytes)
+			ihHex := hex.EncodeToString(computed[:])
+			if p.InfoHashV1 != "" && ihHex == p.InfoHashV1 {
+				return infoBytes, ihHex, nil
+			}
+		}
+	}
+	if lastErr != nil {
+		return nil, "", lastErr
+	}
+	// No layout matched the manifest's infohash. Return the multi-file variant
+	// and let the caller report the mismatch.
+	fallbackName := dn
+	if fallbackName == "" {
+		fallbackName = deriveMintRootName(recs, false)
+	}
+	infoMap := map[string]any{
+		"name":         fallbackName,
+		"meta version": int64(2),
+		"piece length": pieceLength,
+		"pieces":       string(pieces),
+		"file tree":    fileTree,
+		"files":        v1Files,
+	}
+	infoBytes, err := bencode.Marshal(infoMap)
+	if err != nil {
+		return nil, "", fmt.Errorf("bencode rebuilt info: %w", err)
+	}
+	computed := sha1.Sum(infoBytes)
+	return infoBytes, hex.EncodeToString(computed[:]), nil
+}
+
+// deriveMintRootName recovers the torrent root name the mint used
+// (filepath.Base of the mint root) from the manifest's relative file paths.
+// Single-file torrents used the filename; multi-file torrents used the common
+// parent directory name. This mirrors the mint's filepath.Base(absRoot) exactly.
+func deriveMintRootName(recs []manifest.FileRecord, singleFile bool) string {
+	if singleFile {
+		return path.Base(filepath.FromSlash(recs[0].Path))
+	}
+	// Multi-file: the mint root was a directory; its base name is the name of
+	// the top-level directory all files share. If files sit at the repo root
+	// (no leading directory component), fall back to the model id's last segment.
+	common := ""
+	for _, r := range recs {
+		seg := filepath.ToSlash(r.Path)
+		if i := strings.Index(seg, "/"); i >= 0 {
+			top := seg[:i]
+			if common == "" {
+				common = top
+			} else if common != top {
+				common = ""
+				break
+			}
+		}
+	}
+	if common != "" {
+		return common
+	}
+	return ""
+}
+
+// magnetDisplayName extracts the dn= display name from a magnet URI.
+func magnetDisplayName(magnet string) string {
+	u, err := url.Parse(magnet)
+	if err != nil {
+		return ""
+	}
+	return u.Query().Get("dn")
+}
+
+// LocalFileCandidate is one .gguf found by the seed-cache directory scan.
+type LocalFileCandidate struct {
+	Name string
+	Size int64
+	Path string
+}
+
+func (e *Engine) PullGGUF(
+	ctx context.Context,
+	spec *torrent.TorrentSpec,
+	quantFilter string,
+	wantMMProj bool,
+	extraWebSeeds []string,
+	extraPeers []string,
+) (*PullResult, error) {
+	spec.Webseeds = append(spec.Webseeds, extraWebSeeds...)
+
+	t, _, err := e.client.AddTorrentSpec(spec)
+	if err != nil {
+		return nil, fmt.Errorf("add torrent spec: %w", err)
+	}
+
+	if len(extraPeers) > 0 {
+		peers := make([]torrent.PeerInfo, 0, len(extraPeers))
+		for _, p := range extraPeers {
+			peers = append(peers, torrent.PeerInfo{Addr: torrent.StringAddr(p)})
+		}
+		t.AddPeers(peers)
+		fmt.Fprintf(os.Stderr, "[llama-p2p] added %d extra peer(s)\n", len(peers))
+	}
+
+	fmt.Fprintln(os.Stderr, "[llama-p2p] resolving swarm metadata via DHT / trackers...")
+	select {
+	case <-t.GotInfo():
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	tFiles := t.Files()
+	entries := make([]gguf.FileEntry, 0, len(tFiles))
+	fileByRel := make(map[string]*torrent.File, len(tFiles))
+
+	for _, f := range tFiles {
+		rel := strings.ReplaceAll(f.DisplayPath(), "\\", "/")
+		entries = append(entries, gguf.FileEntry{
+			Path: rel,
+			Size: f.Length(),
+		})
+		fileByRel[rel] = f
+	}
+
+	sel, err := gguf.SelectFiles(entries, quantFilter, wantMMProj)
+	if err != nil {
+		return nil, err
+	}
+
+	wantSet := make(map[string]bool, len(sel.Files))
+	for _, p := range sel.Files {
+		wantSet[p] = true
+	}
+
+	var selected []*torrent.File
+	for _, f := range tFiles {
+		rel := strings.ReplaceAll(f.DisplayPath(), "\\", "/")
+		if wantSet[rel] {
+			f.Download()
+			selected = append(selected, f)
+		} else {
+			f.Cancel()
+		}
+	}
+
+	fmt.Fprintf(os.Stderr, "[llama-p2p] selected quant %s (%d file(s), %.2f GB)\n",
+		sel.Quant, len(selected), float64(sel.TotalBytes)/(1024*1024*1024))
+
+	if err := waitSelectedFiles(ctx, t, selected, sel.TotalBytes); err != nil {
+		return nil, err
+	}
+
+	localFiles := make(map[string]string, len(selected))
+	for _, f := range selected {
+		rel := strings.ReplaceAll(f.DisplayPath(), "\\", "/")
+		localFiles[rel] = resolveDiskPath(e.saveDir, t.Name(), f)
+	}
+
+	res := &PullResult{
+		Torrent:          t,
+		Selection:        sel,
+		LocalPrimaryPath: localFiles[sel.PrimaryPath],
+		LocalFiles:       localFiles,
+	}
+	if sel.MMProjPath != "" {
+		res.LocalMMProjPath = localFiles[sel.MMProjPath]
+	}
+
+	return res, nil
+}
+
+func (e *Engine) SeedDirectory(ctx context.Context, spec *torrent.TorrentSpec) (*torrent.Torrent, error) {
+	t, _, err := e.client.AddTorrentSpec(spec)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-t.GotInfo():
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	t.VerifyData()
+	return t, nil
+}
+
+func LogSeedingLoop(ctx context.Context, t *torrent.Torrent) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	var lastUp int64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			st := t.Stats()
+			upTotal := st.BytesWrittenData.Int64()
+			upRate := float64(upTotal-lastUp) / 15.0 / (1024 * 1024)
+			lastUp = upTotal
+			fmt.Fprintf(os.Stderr, "[llama-p2p] seeding | up: %.2f MB/s | uploaded: %.2f GB | peers: %d\n",
+				upRate, float64(upTotal)/(1024*1024*1024), len(t.PeerConns()))
+		}
+	}
+}
+
+// LogAggregateSeeding reports combined upload rate, total uploaded bytes and
+// peer count across a set of torrents every 15 seconds until ctx is done.
+func LogAggregateSeeding(ctx context.Context, torrents []*torrent.Torrent) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	var lastUp int64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			var up int64
+			var peers int
+			for _, t := range torrents {
+				st := t.Stats()
+				up += st.BytesWrittenData.Int64()
+				peers += len(t.PeerConns())
+			}
+			upRate := float64(up-lastUp) / 15.0 / (1024 * 1024)
+			lastUp = up
+			fmt.Fprintf(os.Stderr, "[llama-p2p] seed-cache aggregate | up: %.2f MB/s | uploaded: %.2f GB | peers: %d | torrents: %d\n",
+				upRate, float64(up)/(1024*1024*1024), peers, len(torrents))
+		}
+	}
+}
+
+func waitSelectedFiles(ctx context.Context, t *torrent.Torrent, files []*torrent.File, total int64) error {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	var prevDone int64
+	var prevUp int64
+	prevTime := time.Now()
+
+	for {
+		var done int64
+		for _, f := range files {
+			done += f.BytesCompleted()
+		}
+
+		now := time.Now()
+		dt := now.Sub(prevTime).Seconds()
+		if dt <= 0 {
+			dt = 0.5
+		}
+
+		st := t.Stats()
+		upBytes := st.BytesWrittenData.Int64()
+		downMBs := float64(done-prevDone) / dt / (1024 * 1024)
+		upMBs := float64(upBytes-prevUp) / dt / (1024 * 1024)
+		pct := 0.0
+		if total > 0 {
+			pct = 100.0 * float64(done) / float64(total)
+		}
+
+		fmt.Fprintf(os.Stderr, "\r[llama-p2p] %5.1f%% (%.2f / %.2f GB) | down %5.2f MB/s | up %5.2f MB/s | peers: %d   ",
+			pct,
+			float64(done)/(1024*1024*1024),
+			float64(total)/(1024*1024*1024),
+			downMBs, upMBs, len(t.PeerConns()),
+		)
+
+		if done >= total && total > 0 {
+			fmt.Fprintln(os.Stderr, "\n[llama-p2p] download complete & BitTorrent pieces verified.")
+			return nil
+		}
+
+		prevDone = done
+		prevUp = upBytes
+		prevTime = now
+
+		select {
+		case <-ctx.Done():
+			fmt.Fprintln(os.Stderr)
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func resolveDiskPath(saveDir, torrentName string, f *torrent.File) string {
+	p1 := filepath.Join(saveDir, filepath.FromSlash(f.Path()))
+	if _, err := os.Stat(p1); err == nil {
+		return p1
+	}
+	p2 := filepath.Join(saveDir, torrentName, filepath.FromSlash(f.DisplayPath()))
+	if _, err := os.Stat(p2); err == nil {
+		return p2
+	}
+	return p1
+}
