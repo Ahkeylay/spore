@@ -10,6 +10,9 @@ GGUF-aware BitTorrent v2 (BEP-52) distribution and launcher for LLM models.
 ## Quickstart
 
 ```sh
+# Inspect a release card: quants, VRAM estimates, mmproj adapters, docs
+llama-p2p info unsloth/Qwen3.8-27B-GGUF:Q4_K_M
+
 # Pull a model by repo/quant (or a local .manifest.json path)
 llama-p2p pull unsloth/Qwen3.8-27B-GGUF:Q4_K_M
 
@@ -22,6 +25,10 @@ llama-p2p mint --model-id unsloth/Qwen3.8-27B-GGUF --key publisher.pem ./Qwen3.8
 ```
 
 Useful `run` flags: `--quant`, `--save-dir`, `--port`, `--max-upload`, `--mmproj`, `--no-seed`, `--bin`, `--peer` (repeatable), `--index`, `--trusted-pubkey`. Flags may appear before or after the target argument; everything after `--` goes to the runner.
+
+`llama-p2p info <target>` prints a release card (model ID, publisher pubkey, info hashes, per-quant size/VRAM table, mmproj adapters, release docs) and verifies the manifest's Ed25519 signature. `--readme` selectively downloads *only* `README.md` from the swarm (all `.gguf` files cancelled) and prints it — no model download.
+
+Mints may bundle release docs (`README.md`, `*.pdf`, `config.json`) next to the GGUFs; they ship in the torrent and manifest (marked `is_doc`) but never participate in quant selection.
 
 ## Seeding existing cache folders (LM Studio etc.)
 

@@ -4,7 +4,7 @@
 
 # Build artifacts
 *.exe
-llama-p2p
+/llama-p2p
 dist/
 
 # Test / scratch output

@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"crypto/ed25519"
+	"path"
+	"path/filepath"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -12,6 +14,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"llama-p2p/internal/gguf"
@@ -27,6 +30,25 @@ type FileRecord struct {
 	ShardIndex int    `json:"shard_index"`
 	ShardCount int    `json:"shard_count"`
 	IsMMProj   bool   `json:"is_mmproj,omitempty"`
+	// IsDoc marks non-GGUF release docs (README.md, *.pdf, config.json) shipped
+	// alongside the model. Doc files are never part of quant selection and are
+	// excluded from quant summaries.
+	IsDoc bool `json:"is_doc,omitempty"`
+}
+
+// IsReleaseDoc reports whether relPath is a release documentation file
+// (README.md, PDF, or config.json) rather than a GGUF weight shard.
+func IsReleaseDoc(relPath string) bool {
+	base := strings.ToLower(path.Base(filepath.ToSlash(relPath)))
+	switch {
+	case base == "readme.md":
+		return true
+	case strings.HasSuffix(base, ".pdf"):
+		return true
+	case base == "config.json":
+		return true
+	}
+	return false
 }
 
 type QuantSummary struct {
@@ -83,6 +105,9 @@ func BuildQuantSummaries(files []FileRecord) ([]QuantSummary, []string) {
 	var mmprojs []string
 
 	for _, f := range files {
+		if f.IsDoc {
+			continue // release docs never participate in quant summaries
+		}
 		if f.IsMMProj {
 			mmprojs = append(mmprojs, f.Path)
 			continue

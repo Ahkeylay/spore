@@ -139,6 +139,12 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 			}
 		}
 		if hit == nil {
+			if r.IsDoc {
+				// Release docs (README.md, PDFs, config.json) are optional for
+				// cache seeding; the infohash check below catches any drift.
+				fmt.Fprintf(os.Stderr, "[llama-p2p] seed-cache: doc file %s not present locally, skipping\n", r.Path)
+				continue
+			}
 			return nil, "", fmt.Errorf("local file for %s (%d bytes) not found under scan root", r.Path, r.Size)
 		}
 		parts = append(parts, part{
@@ -476,6 +482,64 @@ func (e *Engine) PullGGUF(
 	}
 
 	return res, nil
+}
+
+// PullReadme selectively downloads ONLY README.md from the torrent (all other
+// files, including every .gguf shard, are cancelled) and returns its local
+// disk path. Used by `info --readme` for cheap release-doc previews.
+func (e *Engine) PullReadme(
+	ctx context.Context,
+	spec *torrent.TorrentSpec,
+	extraWebSeeds []string,
+	extraPeers []string,
+) (string, error) {
+	spec.Webseeds = append(spec.Webseeds, extraWebSeeds...)
+
+	t, _, err := e.client.AddTorrentSpec(spec)
+	if err != nil {
+		return "", fmt.Errorf("add torrent spec: %w", err)
+	}
+	if len(extraPeers) > 0 {
+		peers := make([]torrent.PeerInfo, 0, len(extraPeers))
+		for _, p := range extraPeers {
+			peers = append(peers, torrent.PeerInfo{Addr: torrent.StringAddr(p)})
+		}
+		t.AddPeers(peers)
+	}
+
+	fmt.Fprintln(os.Stderr, "[llama-p2p] resolving swarm metadata via DHT / trackers...")
+	select {
+	case <-t.GotInfo():
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+
+	var readme *torrent.File
+	var others []*torrent.File
+	for _, f := range t.Files() {
+		rel := strings.ReplaceAll(f.DisplayPath(), "\\", "/")
+		if strings.EqualFold(path.Base(rel), "readme.md") {
+			if readme == nil {
+				readme = f
+				f.Download()
+				continue
+			}
+		}
+		others = append(others, f)
+	}
+	if readme == nil {
+		return "", fmt.Errorf("no README.md in torrent %s", t.Name())
+	}
+	for _, f := range others {
+		f.Cancel()
+	}
+
+	total := readme.Length()
+	fmt.Fprintf(os.Stderr, "[llama-p2p] fetching README.md (%d bytes)...\n", total)
+	if err := waitSelectedFiles(ctx, t, []*torrent.File{readme}, total); err != nil {
+		return "", err
+	}
+	return resolveDiskPath(e.saveDir, t.Name(), readme), nil
 }
 
 func (e *Engine) SeedDirectory(ctx context.Context, spec *torrent.TorrentSpec) (*torrent.Torrent, error) {
