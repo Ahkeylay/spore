@@ -530,7 +530,7 @@ func cmdRun(args []string) error {
 	noSeed := fs.Bool("no-seed", false, "disable background seeding during inference")
 	maxUp := fs.Int("max-upload", 2048, "background seeding upload cap in KB/s (0 = unlimited)")
 	port := fs.Int("port", 6881, "BitTorrent listen port")
-	bin := fs.String("bin", "llama-server", "inference runner binary (llama-server, llama-cli, ik_llama, strata)")
+	bin := fs.String("bin", "llama-server", "inference runner binary; auto-detected from PATH, $LLAMA_P2P_BIN, LM Studio/Docker/Homebrew installs when omitted (llama-server, llama-cli, ik_llama, strata)")
 	modelFlag := fs.String("model-flag", "-m", "flag used by runner for model path")
 	mmprojFlag := fs.String("mmproj-flag", "--mmproj", "flag used by runner for vision mmproj path")
 	skipSHA := fs.Bool("skip-sha256", false, "skip extra post-download SHA-256 pass")
