@@ -1,0 +1,12 @@
+{
+  "arch": "qwen3",
+  "parameter_count": "27B",
+  "context_length": 32768,
+  "recommended": {
+    "quant": "Q4_K_M",
+    "ngl": 99,
+    "min_vram_gb": 18
+  },
+  "notes": "Example config.json release doc. Files named config.json, README.md, and *.pdf are bundled with mint as release docs (is_doc=true): they ship in the torrent and manifest but are excluded from quant selection and VRAM summaries.",
+  "license": "mit"
+}
