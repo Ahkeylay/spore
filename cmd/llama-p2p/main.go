@@ -111,6 +111,34 @@ Examples:
 `)
 }
 
+// checkTOFU applies Trust-on-First-Use pinning for a verified manifest's
+// publisher key. Skipped when --trusted-pubkey pins the run explicitly or
+// --allow-key-change intentionally overwrites the stored key.
+func checkTOFU(m *manifest.SignedManifest, explicitPin bool, allowKeyChange bool) error {
+	if m == nil || explicitPin {
+		return nil
+	}
+	org := manifest.OrgFromModelID(m.Payload.ModelID)
+	kr, err := manifest.DefaultKeyring()
+	if err != nil {
+		return err
+	}
+	if allowKeyChange {
+		if pinned, ok := kr.Get(org); ok && pinned != m.PubKeyEd25519 {
+			fmt.Fprintf(os.Stderr, "[llama-p2p] --allow-key-change: updating pinned key for %s\n", org)
+		}
+		return kr.Pin(org, m.PubKeyEd25519)
+	}
+	status, err := kr.CheckOrPin(org, m.PubKeyEd25519)
+	if err != nil {
+		return err
+	}
+	if status == manifest.KeyStatusPinned {
+		fmt.Fprintf(os.Stderr, "[llama-p2p] TOFU: pinned publisher key for %s (trust on first use)\n", org)
+	}
+	return nil
+}
+
 func cmdKeygen(args []string) error {
 	fs := pflag.NewFlagSet("keygen", pflag.ExitOnError)
 	out := fs.String("out", "publisher.pem", "output path for Ed25519 private key PEM")
@@ -231,6 +259,7 @@ func cmdVerify(args []string) error {
 	fs := pflag.NewFlagSet("verify", pflag.ExitOnError)
 	trusted := fs.String("trusted-pubkey", "", "pinned base64 Ed25519 pubkey")
 	dir := fs.String("dir", "", "optional local directory to SHA-256 verify present files")
+	allowKeyChange := fs.Bool("allow-key-change", false, "intentionally update the TOFU keyring for this model's org")
 	fs.Parse(args)
 
 	if len(fs.Args()) < 1 {
@@ -245,6 +274,9 @@ func cmdVerify(args []string) error {
 		return err
 	}
 	fmt.Printf("[OK] Ed25519 signature valid for %s (pubkey=%s)\n", m.Payload.ModelID, m.PubKeyEd25519)
+	if err := checkTOFU(m, *trusted != "", *allowKeyChange); err != nil {
+		return err
+	}
 
 	if *dir != "" {
 		checked := 0
@@ -278,6 +310,7 @@ func cmdPull(args []string) error {
 	openFace := fs.String("openface", "https://openface.co", "OpenFace catalog fallback URL/file (empty to disable)")
 	trusted := fs.String("trusted-pubkey", "", "pinned base64 Ed25519 pubkey")
 	mmproj := fs.Bool("mmproj", false, "also download paired vision mmproj GGUF if present")
+	allowKeyChange := fs.Bool("allow-key-change", false, "intentionally update the TOFU keyring for this model's org")
 	seed := fs.Bool("seed", false, "keep seeding after download completes")
 	maxUp := fs.Int("max-upload", 2048, "upload cap in KB/s (0 = unlimited)")
 	port := fs.Int("port", 6881, "BitTorrent listen port")
@@ -305,6 +338,9 @@ func cmdPull(args []string) error {
 		TrustedPubKey: *trusted,
 	})
 	if err != nil {
+		return err
+	}
+	if err := checkTOFU(res.Manifest, *trusted != "", *allowKeyChange); err != nil {
 		return err
 	}
 
@@ -349,6 +385,7 @@ func cmdInfo(args []string) error {
 	trusted := fs.String("trusted-pubkey", "", "pinned base64 Ed25519 pubkey")
 	showReadme := fs.Bool("readme", false, "selectively download only README.md and print it to stdout")
 	port := fs.Int("port", 6881, "BitTorrent listen port (used with --readme)")
+	allowKeyChange := fs.Bool("allow-key-change", false, "intentionally update the TOFU keyring for this model's org")
 	var peers []string
 	fs.StringArrayVar(&peers, "peer", nil, "direct peer address host:port to connect to (repeatable, used with --readme)")
 	fs.Parse(args)
@@ -377,6 +414,9 @@ func cmdInfo(args []string) error {
 		}
 		fmt.Println("(no signed manifest — quant/doc details unavailable)")
 	} else {
+		if err := checkTOFU(m, *trusted != "", *allowKeyChange); err != nil {
+			return err
+		}
 		p := m.Payload
 		fmt.Println("─────────────────────────────────────────────")
 		fmt.Printf(" Model   : %s\n", p.ModelID)
@@ -486,6 +526,7 @@ func cmdRun(args []string) error {
 	openFace := fs.String("openface", "https://openface.co", "OpenFace catalog fallback URL/file (empty to disable)")
 	trusted := fs.String("trusted-pubkey", "", "pinned base64 Ed25519 pubkey")
 	mmproj := fs.Bool("mmproj", false, "also download and pass --mmproj vision file")
+	allowKeyChange := fs.Bool("allow-key-change", false, "intentionally update the TOFU keyring for this model's org")
 	noSeed := fs.Bool("no-seed", false, "disable background seeding during inference")
 	maxUp := fs.Int("max-upload", 2048, "background seeding upload cap in KB/s (0 = unlimited)")
 	port := fs.Int("port", 6881, "BitTorrent listen port")
@@ -516,6 +557,9 @@ func cmdRun(args []string) error {
 		TrustedPubKey: *trusted,
 	})
 	if err != nil {
+		return err
+	}
+	if err := checkTOFU(res.Manifest, *trusted != "", *allowKeyChange); err != nil {
 		return err
 	}
 
@@ -603,6 +647,7 @@ func cmdSeedCache(args []string) error {
 	maxUp := fs.Int("max-upload", 4096, "upload cap in KB/s (0 = unlimited)")
 	port := fs.Int("port", 6881, "BitTorrent listen port for the shared seeder client")
 	dryRun := fs.Bool("dry-run", false, "scan, match & verify only; do not open any sockets")
+	allowKeyChange := fs.Bool("allow-key-change", false, "intentionally update the TOFU keyring for mismatched orgs")
 	fs.Parse(args)
 	if *indexURL == "" {
 		return fmt.Errorf("usage: llama-p2p seed-cache --dir <path> --index <url-or-dir> [--dry-run]")
@@ -668,6 +713,10 @@ func cmdSeedCache(args []string) error {
 	for _, m := range manifests {
 		if err := manifest.Verify(m, *trusted); err != nil {
 			fmt.Fprintf(os.Stderr, "[llama-p2p] seed-cache: skipping %s (signature: %v)\n", m.Payload.ModelID, err)
+			continue
+		}
+		if err := checkTOFU(m, *trusted != "", *allowKeyChange); err != nil {
+			fmt.Fprintf(os.Stderr, "[llama-p2p] seed-cache: skipping %s (%v)\n", m.Payload.ModelID, err)
 			continue
 		}
 		for _, rec := range m.Payload.Files {
