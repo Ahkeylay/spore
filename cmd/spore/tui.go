@@ -74,8 +74,8 @@ func renderSporeHero(prof hw.Profile, modelCount int, totalDisk int64, lt stats.
 	m6 := fmt.Sprintf(" %s·%s   %s▀█████▀%s   %s·%s ", colGlow, ansiReset, colCream, ansiReset, colLav, ansiReset)
 	m7 := fmt.Sprintf("  %s*%s   %s▀   ▀%s   %s*%s  ", colMint, ansiReset, colMuted, ansiReset, colAmber, ansiReset)
 
-	titleTail := "·  signed P2P mesh for open AI"
-	titlePlainLen := utf8.RuneCountInString("SPORE  " + version + "  " + titleTail)
+	titleTail := "·  secure P2P mesh for open source AI"
+	titlePlainLen := utf8.RuneCountInString("SPORE  " + titleTail)
 	titlePad := ""
 	if titlePlainLen < 50 {
 		titlePad = strings.Repeat(" ", 50-titlePlainLen)
@@ -83,8 +83,8 @@ func renderSporeHero(prof hw.Profile, modelCount int, totalDisk int64, lt stats.
 
 	fmt.Println()
 	fmt.Printf("  %s╭────────────────────────────────────────────────────────────────────────╮%s\n", colMint, ansiReset)
-	fmt.Printf("  %s│%s %s  %s%sSPORE%s  %s%s%s  %s%s%s%s  %s│%s\n",
-		colMint, ansiReset, m1, ansiBold, colGlow, ansiReset, colMuted, version, ansiReset, colCream, titleTail, ansiReset, titlePad, colMint, ansiReset)
+	fmt.Printf("  %s│%s %s  %s%sSPORE%s  %s%s%s%s  %s│%s\n",
+		colMint, ansiReset, m1, ansiBold, colGlow, ansiReset, colCream, titleTail, ansiReset, titlePad, colMint, ansiReset)
 	fmt.Printf("  %s│%s %s  %s──────────────────────────────────────────────────%s  %s│%s\n",
 		colMint, ansiReset, m2, colBorder, ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s %s  %sHardware%s  %s  %s│%s\n",

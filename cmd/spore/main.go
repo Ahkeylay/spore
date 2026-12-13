@@ -41,7 +41,7 @@ import (
 
 var (
 	seedCacheHTTP = &http.Client{Timeout: 45 * time.Second}
-	version       = "dev"
+	version       = "v0.1.0"
 )
 
 // defaultIndexURL is the static manifest index mirror served from GitHub raw.
