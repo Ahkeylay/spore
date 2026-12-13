@@ -4,6 +4,8 @@
 
 # Build artifacts
 *.exe
+*.exe~
+/spore
 /llama-p2p
 dist/
 

@@ -1,12 +1,14 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -14,33 +16,30 @@ import (
 const DefaultBinary = "llama-server"
 
 // EnvBin is the environment variable consulted when --bin is not set.
-const EnvBin = "LLAMA_P2P_BIN"
+const EnvBin = "SPORE_BIN"
 
 // knownRunners are the runner names auto-detected from PATH and common install
-// locations when --bin is left at its default.
-var knownRunners = []string{"llama-server", "llama-cli", "strata"}
+// locations when --bin is omitted.
+var knownRunners = []string{"llama-server", "llama-cli", "ik_llama", "strata"}
 
 // ResolveBinary locates an inference runner binary. Lookup order:
-//  1. explicit (non-default) --bin value that exists on disk or in PATH
-//  2. $LLAMA_P2P_BIN (path or bare command name)
-//  3. exec.LookPath for the requested runner name (with .exe on Windows)
-//  4. exec.LookPath for other known runners (llama-server, llama-cli, strata)
-//  5. common local install dirs (LM Studio backends, Homebrew, /usr/local, ...),
-//     picking the newest binary when several exist
+//  1. explicit --bin value: resolves that exact runner (file path, PATH, or
+//     common install dirs if a bare name); never silently falls back to a
+//     different runner if explicitly requested and missing.
+//  2. $SPORE_BIN (path or bare command name)
+//  3. Spore's managed official llama.cpp install (~/.spore/bin/llama.cpp)
+//  4. exec.LookPath for known runners (llama-server, llama-cli, ik_llama, strata)
+//  5. Standard system/user install dirs (Homebrew, /usr/local, ~/.local/bin, C:\Program Files\llama.cpp)
 //
-// Returns the resolved path/command plus the list of searched locations for
-// error reporting.
+// Third-party desktop app internal directories (e.g. LM Studio backends, Docker
+// Desktop internal helpers) are deliberately NOT scraped because they ship
+// private DLL layouts and custom auth that break standalone execution.
 func ResolveBinary(explicit string) (string, error) {
-	sought := explicit
-	if sought == "" || sought == DefaultBinary {
-		sought = DefaultBinary
-	}
-	base := strings.TrimSuffix(sought, ".exe")
-
+	explicit = strings.TrimSpace(explicit)
 	var searched []string
 
-	// 1. Explicit --bin: trust it if it exists as a file or resolves in PATH.
-	if explicit != "" && explicit != DefaultBinary {
+	// 1. Explicit --bin: resolve strictly for what the user asked for.
+	if explicit != "" {
 		if isExecutable(explicit) {
 			return explicit, nil
 		}
@@ -48,9 +47,34 @@ func ResolveBinary(explicit string) (string, error) {
 			return p, nil
 		}
 		searched = append(searched, explicit+" (explicit --bin, not found)")
+
+		// If explicit is a bare runner name (no path separators), also check
+		// its .exe variant on Windows and common local install locations.
+		if !strings.ContainsAny(explicit, `/\`) {
+			base := strings.TrimSuffix(explicit, ".exe")
+			if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(explicit), ".exe") {
+				if p, err := exec.LookPath(base + ".exe"); err == nil {
+					return p, nil
+				}
+			}
+			if best, globs := findNewestInCommonDirs(base); best != "" {
+				return best, nil
+			} else {
+				searched = append(searched, globs...)
+			}
+		}
+
+		return "", fmt.Errorf(
+			"explicit inference runner %q not found.\n"+
+				"Searched:\n  %s\n"+
+				"Fix by passing a valid --bin path or omitting --bin for auto-detection.",
+			explicit, strings.Join(searched, "\n  "))
 	}
 
-	// 2. LLAMA_P2P_BIN env var.
+	sought := DefaultBinary
+	base := strings.TrimSuffix(sought, ".exe")
+
+	// 2. SPORE_BIN env var.
 	if envBin := strings.TrimSpace(os.Getenv(EnvBin)); envBin != "" {
 		if isExecutable(envBin) {
 			return envBin, nil
@@ -61,14 +85,21 @@ func ResolveBinary(explicit string) (string, error) {
 		searched = append(searched, envBin+" ($"+EnvBin+", not found)")
 	}
 
-	// 3. LookPath for the sought runner (+.exe variant) and other known runners.
-	candidates := []string{base}
-	if !strings.HasSuffix(base, ".exe") {
-		candidates = append(candidates, base+".exe")
-	}
+	// 2b. Spore's own managed llama.cpp install (~/.spore/bin/llama.cpp) always
+	// takes priority over third-party app extensions (like LM Studio) so
+	// `spore setup --force` is never shadowed by another app's backend.
 	for _, r := range knownRunners {
-		if r != base {
-			candidates = append(candidates, r, r+".exe")
+		if best, _ := findNewestInGlobs(managedInstallGlobs(r)); best != "" {
+			return best, nil
+		}
+	}
+
+	// 3. LookPath for known runners.
+	var candidates []string
+	for _, r := range knownRunners {
+		candidates = append(candidates, r)
+		if runtime.GOOS == "windows" {
+			candidates = append(candidates, r+".exe")
 		}
 	}
 	for _, c := range candidates {
@@ -80,42 +111,267 @@ func ResolveBinary(explicit string) (string, error) {
 		searched = append(searched, c+" (PATH)")
 	}
 
-	// 4. Common local install locations, newest match wins.
-	best, bestMod := "", time.Time{}
-	for _, glob := range commonInstallGlobs(base) {
-		matches, _ := filepath.Glob(glob)
-		for _, m := range matches {
-			fi, err := os.Stat(m)
-			if err != nil || fi.IsDir() || !isExecutable(m) {
-				continue
-			}
-			searched = append(searched, m)
-			if fi.ModTime().After(bestMod) {
-				best, bestMod = m, fi.ModTime()
-			}
+	// 4. Common local install locations, newest match wins (preferring DefaultBinary first).
+	for _, r := range knownRunners {
+		if best, found := findNewestInCommonDirs(r); best != "" {
+			return best, nil
+		} else {
+			searched = append(searched, found...)
 		}
-	}
-	if best != "" {
-		return best, nil
 	}
 
 	return "", fmt.Errorf(
 		"inference runner %q not found.\n"+
 			"Searched:\n  %s\n"+
 			"Fix by either:\n"+
+			"  - running `spore setup` to auto-install official llama.cpp, or\n"+
 			"  - passing --bin /path/to/%s explicitly, or\n"+
-			"  - setting the %s environment variable to the binary path, or\n"+
-			"  - installing llama.cpp (e.g. brew install llama.cpp / winget install llama.cpp)",
+			"  - setting the %s environment variable to the binary path",
 		sought, strings.Join(searched, "\n  "), base, EnvBin)
 }
 
-// isExecutable reports whether p is a runnable binary. On Windows any
-// non-directory file is acceptable (the .exe extension is enforced by the
-// glob itself). On Unix the file must carry at least one executable bit, so
-// shared libraries (.so, .dylib) and stray data files are never selected.
+func managedInstallGlobs(base string) []string {
+	name := strings.TrimSuffix(base, ".exe")
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	return []string{
+		filepath.ToSlash(filepath.Join(home, ".spore", "bin", "llama.cpp", name+ext)),
+		filepath.ToSlash(filepath.Join(home, ".spore", "bin", "llama.cpp", "*", name+ext)),
+	}
+}
+
+func findNewestInCommonDirs(base string) (string, []string) {
+	return findNewestInGlobs(commonInstallGlobs(base))
+}
+
+func findNewestInGlobs(globs []string) (string, []string) {
+	var seen []string
+	best, bestMod := "", time.Time{}
+	for _, glob := range globs {
+		matches, _ := filepath.Glob(glob)
+		for _, m := range matches {
+			fi, err := os.Stat(m)
+			if err != nil || fi.IsDir() || !isExecutable(m) {
+				continue
+			}
+			seen = append(seen, m)
+			if fi.ModTime().After(bestMod) {
+				best, bestMod = m, fi.ModTime()
+			}
+		}
+	}
+	return best, seen
+}
+
+// FindAllCandidates returns every discovered runner binary in priority order
+// (managed ~/.spore/bin first, then PATH, then newest-first common install dirs)
+// so callers can fall back past broken third-party backends (e.g. missing DLLs).
+func FindAllCandidates() []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		key := strings.ToLower(clean)
+		if !seen[key] && isExecutable(clean) {
+			seen[key] = true
+			out = append(out, clean)
+		}
+	}
+
+	if envBin := strings.TrimSpace(os.Getenv(EnvBin)); envBin != "" {
+		if isExecutable(envBin) {
+			add(envBin)
+		} else if p, err := exec.LookPath(envBin); err == nil {
+			add(p)
+		}
+	}
+	for _, r := range knownRunners {
+		if best, _ := findNewestInGlobs(managedInstallGlobs(r)); best != "" {
+			add(best)
+		}
+	}
+	for _, r := range knownRunners {
+		if p, err := exec.LookPath(r); err == nil {
+			add(p)
+		}
+		if runtime.GOOS == "windows" {
+			if p, err := exec.LookPath(r + ".exe"); err == nil {
+				add(p)
+			}
+		}
+	}
+	type timed struct {
+		path string
+		mod  time.Time
+	}
+	for _, r := range knownRunners {
+		var list []timed
+		for _, g := range commonInstallGlobs(r) {
+			matches, _ := filepath.Glob(g)
+			for _, m := range matches {
+				if fi, err := os.Stat(m); err == nil && !fi.IsDir() && isExecutable(m) {
+					list = append(list, timed{path: m, mod: fi.ModTime()})
+				}
+			}
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].mod.After(list[j].mod) })
+		for _, item := range list {
+			add(item.path)
+		}
+	}
+	return out
+}
+
+// PrepareCommand constructs an exec.Cmd for a runner binary with its working
+// directory and shared-library search paths (PATH on Windows, LD_LIBRARY_PATH on
+// Linux, DYLD_LIBRARY_PATH on macOS) configured so adjacent DLLs and LM Studio
+// vendor/framework CUDA libraries resolve cleanly without 0xC0000135 errors.
+func PrepareCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	dir := filepath.Dir(bin)
+	if dir != "" && dir != "." {
+		cmd.Dir = dir
+	}
+	extraDirs := collectLibraryDirs(bin)
+	if len(extraDirs) > 0 {
+		cmd.Env = prependLibEnv(os.Environ(), extraDirs)
+	}
+	return cmd
+}
+
+func collectLibraryDirs(bin string) []string {
+	var dirs []string
+	seen := make(map[string]bool)
+	addDir := func(d string) {
+		if d == "" {
+			return
+		}
+		clean := filepath.Clean(d)
+		key := strings.ToLower(clean)
+		if seen[key] {
+			return
+		}
+		if st, err := os.Stat(clean); err == nil && st.IsDir() {
+			seen[key] = true
+			dirs = append(dirs, clean)
+		}
+	}
+
+	binDir := filepath.Dir(bin)
+	addDir(binDir)
+
+	// If this binary lives under LM Studio's backends folder, include sibling
+	// vendor/framework folders where LM Studio stores shared CUDA/Vulkan DLLs.
+	lowerBin := strings.ToLower(filepath.ToSlash(bin))
+	if strings.Contains(lowerBin, ".lmstudio") {
+		backendsDir := filepath.Dir(binDir)
+		for _, pat := range []string{
+			filepath.Join(backendsDir, "vendor", "*"),
+			filepath.Join(backendsDir, "vendor", "*", "*"),
+			filepath.Join(backendsDir, "_frameworks", "*"),
+			filepath.Join(backendsDir, "_frameworks", "*", "*"),
+			filepath.Join(backendsDir, "*vendor*"),
+			filepath.Join(backendsDir, "*cuda*"),
+			filepath.Join(backendsDir, "*vulkan*"),
+		} {
+			matches, _ := filepath.Glob(pat)
+			for _, m := range matches {
+				addDir(m)
+			}
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		if cudaPath := strings.TrimSpace(os.Getenv("CUDA_PATH")); cudaPath != "" {
+			addDir(filepath.Join(cudaPath, "bin"))
+		}
+	}
+	return dirs
+}
+
+func prependLibEnv(env []string, dirs []string) []string {
+	var varName string
+	switch runtime.GOOS {
+	case "windows":
+		varName = "PATH"
+	case "darwin":
+		varName = "DYLD_LIBRARY_PATH"
+	default:
+		varName = "LD_LIBRARY_PATH"
+	}
+	prefix := strings.Join(dirs, string(os.PathListSeparator))
+	out := make([]string, 0, len(env)+1)
+	found := false
+	for _, kv := range env {
+		idx := strings.IndexByte(kv, '=')
+		if idx > 0 && strings.EqualFold(kv[:idx], varName) {
+			out = append(out, kv[:idx+1]+prefix+string(os.PathListSeparator)+kv[idx+1:])
+			found = true
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !found {
+		out = append(out, varName+"="+prefix)
+	}
+	return out
+}
+
+// ValidateBinary runs a quick `<bin> --version` probe using PrepareCommand to
+// verify the runner can actually start (catching Windows 0xC0000135 missing DLLs
+// or broken Linux/macOS dylibs before launching a model).
+func ValidateBinary(bin string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := PrepareCommand(ctx, bin, "--version")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	// Some runners (e.g. older builds) exit 1 on --version while still launching
+	// cleanly and printing usage text; only treat loader/DLL crashes as fatal.
+	msg := strings.ToLower(err.Error() + " " + out.String())
+	if strings.Contains(msg, "0xc0000135") ||
+		strings.Contains(msg, "3221225781") ||
+		strings.Contains(msg, "0xc000007b") ||
+		strings.Contains(msg, "cannot open shared object") ||
+		strings.Contains(msg, "library not loaded") ||
+		strings.Contains(msg, "bad cpu type") ||
+		strings.Contains(msg, "exec format error") ||
+		strings.Contains(msg, "not a valid win32") {
+		return fmt.Errorf("binary failed to load runtime libraries: %w", err)
+	}
+	// If it printed nothing at all and exited with a non-zero NTSTATUS code (>= 0xC0000000),
+	// treat it as a loader failure.
+	if out.Len() == 0 && strings.Contains(msg, "0xc000") {
+		return fmt.Errorf("binary crashed on startup: %w", err)
+	}
+	return nil
+}
+
+// isExecutable reports whether p is a runnable binary. On Unix the file must
+// carry at least one executable bit; on Windows non-runnable library/debug
+// artifacts (.dll, .pdb, .lib, etc.) are rejected.
 func isExecutable(p string) bool {
 	fi, err := os.Stat(p)
 	if err != nil || fi.IsDir() {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(p))
+	switch ext {
+	case ".dll", ".pdb", ".lib", ".so", ".dylib", ".a", ".gguf", ".json", ".md", ".txt":
 		return false
 	}
 	if runtime.GOOS != "windows" && fi.Mode()&0111 == 0 {
@@ -124,25 +380,23 @@ func isExecutable(p string) bool {
 	return true
 }
 
-// commonInstallGlobs returns per-OS glob patterns for commonly installed
-// runner binaries (Docker inference, LM Studio backends, Homebrew, user bins),
-// parameterized by the base runner name (llama-server, strata, llama-cli).
+// commonInstallGlobs returns per-OS glob patterns for standard standalone
+// runner installs (Spore managed ~/.spore/bin, Homebrew, /usr/local, user bins).
+// Third-party desktop app private folders (LM Studio internal backends, Docker
+// Desktop internal helpers) are intentionally excluded to avoid missing-DLL
+// crashes (0xC0000135) and locked-down auth (HTTP 401).
 func commonInstallGlobs(base string) []string {
 	name := strings.TrimSuffix(base, ".exe")
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	// Match exact executable names only: `<name>.exe` on Windows, bare `<name>`
-	// on Unix. A trailing `*` would also match sibling artifacts such as
-	// llama-server-impl.dll / .pdb / .lib (Windows) or .so / .dylib (Unix),
-	// which are not runnable and would fail at exec time.
 	var pats []string
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {
 		pats = append(pats,
-			filepath.ToSlash(filepath.Join(home, ".docker", "bin", "inference", name+ext)),
-			filepath.ToSlash(filepath.Join(home, ".lmstudio", "extensions", "backends", "*", name+ext)),
+			filepath.ToSlash(filepath.Join(home, ".spore", "bin", "llama.cpp", name+ext)),
+			filepath.ToSlash(filepath.Join(home, ".spore", "bin", "llama.cpp", "*", name+ext)),
 			filepath.ToSlash(filepath.Join(home, ".local", "bin", name+ext)),
 			filepath.ToSlash(filepath.Join(home, "bin", name+ext)),
 		)
@@ -180,9 +434,6 @@ type LaunchConfig struct {
 }
 
 func Run(ctx context.Context, cfg LaunchConfig) error {
-	if cfg.Binary == "" {
-		cfg.Binary = DefaultBinary
-	}
 	resolved, err := ResolveBinary(cfg.Binary)
 	if err != nil {
 		return err
@@ -202,9 +453,9 @@ func Run(ctx context.Context, cfg LaunchConfig) error {
 	}
 	args = append(args, cfg.ExtraArgs...)
 
-	fmt.Fprintf(os.Stderr, "[llama-p2p] launching: %s %v\n", cfg.Binary, args)
+	fmt.Fprintf(os.Stderr, "[spore] launching: %s %v\n", cfg.Binary, args)
 
-	cmd := exec.CommandContext(ctx, cfg.Binary, args...)
+	cmd := PrepareCommand(ctx, cfg.Binary, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $env:CGO_ENABLED = "0"
 go mod tidy
-go build -trimpath -ldflags="-s -w" -o llama-p2p.exe ./cmd/llama-p2p
+go build -trimpath -ldflags="-s -w" -o spore.exe ./cmd/spore
 
-Write-Host "`nBuilt llama-p2p.exe successfully!" -ForegroundColor Green
-.\llama-p2p.exe help
+Write-Host "`nBuilt spore.exe successfully!" -ForegroundColor Green
+.\spore.exe help

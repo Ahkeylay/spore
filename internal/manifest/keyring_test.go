@@ -111,3 +111,28 @@ func TestOrgFromModelID(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyring_RevokeAndSnapshot(t *testing.T) {
+	kr := newTestKeyring(t)
+	if err := kr.Pin("orgA", "kA="); err != nil {
+		t.Fatal(err)
+	}
+	if err := kr.Pin("orgB", "kB="); err != nil {
+		t.Fatal(err)
+	}
+	snap := kr.Snapshot()
+	if len(snap) != 2 || snap["orgA"] != "kA=" {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+	removed, err := kr.Revoke("orgA")
+	if err != nil || !removed {
+		t.Fatalf("Revoke(orgA) = (%v, %v), want (true, nil)", removed, err)
+	}
+	if _, ok := kr.Get("orgA"); ok {
+		t.Fatal("orgA still present after Revoke")
+	}
+	removedAgain, err := kr.Revoke("orgA")
+	if err != nil || removedAgain {
+		t.Fatalf("second Revoke should be (false, nil), got (%v, %v)", removedAgain, err)
+	}
+}

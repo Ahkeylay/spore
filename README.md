@@ -1,56 +1,173 @@
-# llama-p2p
+# Spore
 
-GGUF-aware BitTorrent v2 (BEP-52) distribution and launcher for LLM models.
+**Faster than centralized hubs on release day. Cryptographically verified. Runner-agnostic. Zero extra disk bloat.**
 
-- **Quant/shard/mmproj selection** — models are minted as sharded torrents with per-file quantization metadata parsed from GGUF headers; `pull`/`run` fetch only the shards for the requested quant (e.g. `Q4_K_M`) plus the paired vision `mmproj` file on demand.
-- **Inference-tied background seeding** — `run` keeps seeding the model in the background (with an upload cap) while inference is live; the download and the seed share one client.
-- **Runner-agnostic execution** — `run` hands the resolved local model path to any runner: `llama-server`, `llama-cli`, `ik_llama`, or `Strata`. Arguments after `--` are passed through untouched.
-- **Signed manifests** — every distribution carries an Ed25519-signed manifest (info hashes, per-file SHA-256, quant index, webseeds, trackers). Clients verify signatures and optionally pin a trusted pubkey; WebSeed mirrors (BEP-19) serve HTTP fallback.
+`spore` is a single-binary, zero-CGO Go CLI (`CGO_ENABLED=0`) for distributing, verifying, and running GGUF LLM weights over **BitTorrent v2 (BEP-52 hybrid)** with **Ed25519-signed manifests**, **hardware-aware quant selection (`:auto`)**, **inference-tied background seeding**, and **LAN multicast fleet sync**.
+
+---
+
+## Why `spore`?
+
+- **Zero-config GPU Auto-Tune & Per-Model Presets** — detects NVIDIA (CUDA), AMD Radeon (Windows DXGI + Linux ROCm/DRM), Intel Arc, and Apple Silicon unified memory. Automatically picks the best quant (`:auto`), GPU offload (`-ngl`), safe context window, Flash Attention, and optimal CPU thread count — or tune & save custom per-model presets (`spore tune`).
+- **Built-in pi-inspired Terminal Chat (`spore chat`)** — streams reasoning models (`Qwen3`/`3.5`, `DeepSeek-R1`) with live thinking indicators, auto-collapsing thought blocks (`/think` to expand), live `tok/s` & context usage footer, `Ctrl+C` per-turn cancel, auto-paired vision `mmproj`, and a local OpenAI API endpoint.
+- **Selective quant, shard & vision `mmproj` downloads** — models ship as hybrid BEP-52 torrents with quant tags parsed from filenames (falling back to GGUF v2/v3 binary headers). Pull only `Q4_K_M` + paired `mmproj` without touching the other 100 GB of quants. Also falls back seamlessly to **OpenFace** and **Hugging Face** (`org/repo:auto`).
+- **Decentralized release cards** — `README.md`, `*.pdf`, and `config.json` ship inside the torrent as release docs (`is_doc`). Run `spore info <model> --readme` to verify and read the model card *before* downloading gigabytes of weights.
+- **Cryptographic provenance without a gatekeeper** — publishers sign a 2 KB JSON manifest with Ed25519. Clients verify signatures, pin publisher keys on first use (TOFU keyring at `~/.spore/trusted_keys.json`), bind `.torrent` infohashes to the signed manifest, and verify SHA-256 digests.
+- **Solves hit-and-run P2P swarms** — `run` & `chat` seed in the background with an adjustable MB/s upload cap (`spore config upload-cap 2`), `seed-cache --auto` seeds your existing **LM Studio, Ollama, and Hugging Face** libraries with **zero disk duplication**, and `daemon install` keeps seeding quietly on login.
+- **1-click GPU runner & runner-agnostic `.gguf` files** — `spore setup` auto-installs official `ggml-org/llama.cpp` (NVIDIA CUDA + DLLs, AMD/Intel Vulkan, or Apple Metal) or works with your existing `llama-server`, `llama-cli`, `ik_llama`, and `strata` installs.
+- **Zero-egress LAN, Private Swarms & Relay (`--lan-only`)** — built-in BEP-14 LAN multicast discovery, `spore swarm` Ed25519 invite tokens, and self-hosted `spore relay` let teams sync 40+ GB models across workstations at gigabit/10GbE speeds with zero cloud egress and zero Kubernetes.
+
+---
+
+## Install
+
+### Windows (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/Ahkeylay/spore/main/scripts/install.ps1 | iex
+```
+
+### Linux & macOS
+```sh
+curl -fsSL https://raw.githubusercontent.com/Ahkeylay/spore/main/scripts/install.sh | sh
+```
+
+Both installers download the latest static binary from GitHub Releases and verify it against `SHA256SUMS.txt`.
+
+---
 
 ## Quickstart
 
-```sh
-# Inspect a release card: quants, VRAM estimates, mmproj adapters, docs
-llama-p2p info unsloth/Qwen3.8-27B-GGUF:Q4_K_M
-
-# Pull a model by repo/quant (or a local .manifest.json path)
-llama-p2p pull unsloth/Qwen3.8-27B-GGUF:Q4_K_M
-
-# Pull, verify hashes, seed in background, then launch inference
-llama-p2p run unsloth/Qwen3.8-27B-GGUF:Q4_K_M -- -ngl 99 -c 32768
-
-# Mint a sharded torrent + signed manifest from a local GGUF dir/file
-llama-p2p keygen --out publisher.pem
-llama-p2p mint --model-id unsloth/Qwen3.8-27B-GGUF --key publisher.pem ./Qwen3.8-27B-GGUF
-```
-
-Useful `run` flags: `--quant`, `--save-dir`, `--port`, `--max-upload`, `--mmproj`, `--no-seed`, `--bin`, `--peer` (repeatable), `--index`, `--trusted-pubkey`. Flags may appear before or after the target argument; everything after `--` goes to the runner.
-
-`llama-p2p info <target>` prints a release card (model ID, publisher pubkey, info hashes, per-quant size/VRAM table, mmproj adapters, release docs) and verifies the manifest's Ed25519 signature. `--readme` selectively downloads *only* `README.md` from the swarm (all `.gguf` files cancelled) and prints it — no model download.
-
-Mints may bundle release docs (`README.md`, `*.pdf`, `config.json`) next to the GGUFs; they ship in the torrent and manifest (marked `is_doc`) but never participate in quant selection.
-
-## Seeding existing cache folders (LM Studio etc.)
-
-Scan a directory of already-downloaded `.gguf` files, match them against signed manifests by filename/size/SHA-256, and seed in place with zero-copy I/O:
+### Interactive TUI (Zero Flags Needed)
+Just run `spore` with no arguments (or `spore ui`) to open the 4-flow interactive TUI — search P2P + Hugging Face, share over LAN or globally, seed LM Studio/Ollama zero-copy, or configure your GPU runner & upload cap in seconds:
 
 ```sh
-# Dry run first: match & verify only, no sockets
-llama-p2p seed-cache --dir "$HOME/.lmstudio/models" --index https://example.com/manifests --dry-run
-
-# Then actually seed matched files
-llama-p2p seed-cache --dir "$HOME/.lmstudio/models" --index https://example.com/manifests
+spore
 ```
 
-`--index` accepts a local directory of `.manifest.json` files or an HTTP base with `index.json`.
+### Smart Shorthand & Harness Handoff
+```sh
+# Pull & chat with ANY model (P2P verified -> OpenFace -> Hugging Face + auto-seeds P2P!)
+spore unsloth/Qwen3-4B-GGUF
 
-## Build from source
+# Search live across P2P swarms + Hugging Face GGUFs (ranked by community traction)
+spore Inkling-2-Mini
 
-Requires Go ≥ 1.27.
+# Expose a clean Auto-Tuned OpenAI API (:11435/v1) for Pi, Cursor, Claude Code, Codex, or Open WebUI
+spore serve unsloth/Qwen3-4B-GGUF:auto
+
+# Write pulled models straight into your LM Studio models folder (optional bridge)
+spore config save-dir lmstudio
+```
+
+### 1-Command LAN & Global P2P Share
+Send any `.gguf` file or model folder across machines at full local gigabit speed — or globally across the internet over public P2P DHT + trackers with zero relay server needed:
 
 ```sh
-git clone https://github.com/<you>/llama-p2p && cd llama-p2p
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o llama-p2p ./cmd/llama-p2p
+# LAN (fastest):
+spore share ./Qwen3-27B-Q4_K_M.gguf
+
+# Global Internet P2P (prints a worldwide magnet command):
+spore share --global ./Qwen3-27B-Q4_K_M.gguf
+
+# On receiver — paste the 1-line command printed above:
+spore pull http://192.168.1.42:7881
 ```
 
-Prebuilt static binaries for windows/amd64, linux/amd64, linux/arm64, and darwin/arm64 are attached to each release with `SHA256SUMS.txt`.
+### CLI Power Commands
+```sh
+# 1. Pull & chat with ANY model (P2P index -> OpenFace -> Hugging Face) with Auto-Tune GPU fit
+spore chat unsloth/Qwen3-4B-GGUF:auto
+
+# 2. Tune & save per-model inference settings (context, GPU layers, flash-attn, thinking mode)
+spore tune ./Qwen3-4B-Q4_K_M.gguf
+
+# 3. Adjust your global background seeding upload cap (in MB/s, 0 = unlimited)
+spore config upload-cap 5
+
+# 4. Inspect a release card (quants, VRAM fit, ~tok/s, safe context) & preview README.md
+spore info unsloth/Qwen3-27B-GGUF --readme
+
+# 5. Install/update official GPU-accelerated llama.cpp (NVIDIA CUDA / AMD Vulkan / Apple Metal)
+spore setup --force
+
+# 6. Manage your local cache, keyring, and lifetime swarm ratio
+spore ls
+spore stats
+spore keyring list
+spore rm Qwen3-27B
+```
+
+---
+
+## Seed Your Existing LM Studio / Hugging Face Cache (Zero Disk Copy)
+
+Already have gigabytes of `.gguf` models on disk? Help keep open-weight swarms fast without duplicating a single byte (files are opened strictly read-only):
+
+```sh
+# Preview matches against verified manifests (no network sockets)
+spore seed-cache --auto --dry-run
+
+# Seed all matched models from LM Studio / spore / HF caches
+spore seed-cache --auto --max-upload 2048
+
+# Optional: install a native background seeder (Windows Task / systemd / LaunchAgent)
+spore daemon install --auto --max-upload 2048
+```
+
+---
+
+## LAN & Air-Gapped Teams (`--lan-only`)
+
+Sync models across local machines at full LAN speed without hitting external networks, trackers, or cloud egress:
+
+```sh
+# Seeder workstation on your LAN:
+spore seed --lan-only --data-dir ./models ./org__model.torrent
+
+# Client workstations (BEP-14 multicast auto-discovers the LAN seeder):
+spore run --lan-only --trusted-pubkey "<ORG_PUBKEY>" ./org__model.manifest.json:auto -- -ngl 99
+```
+
+See [docs/ENTERPRISE.md](docs/ENTERPRISE.md) for Enterprise Fleet Edition, Managed Release Boost, and OEM/SDK options.
+
+---
+
+## For Model Publishers & Quantizers
+
+Publish a censorship-proof, Ed25519-signed release mirror in two commands—either from a local folder or directly from Hugging Face (with BEP-19 WebSeed fallback pre-wired):
+
+```sh
+# Generate your Ed25519 publisher keypair once (keep publisher.pem private!)
+spore keygen --out publisher.pem
+
+# Option A: Mint from a local GGUF folder (include README.md, *.pdf, config.json)
+spore mint --model-id org/MyModel-GGUF --key publisher.pem \
+  --hf-webseed org/MyModel-GGUF ./MyModel-GGUF
+
+# Option B: Stage & mint directly from a Hugging Face repo
+spore mint --from-hf org/MyModel-GGUF --hf-quant Q4_K_M --key publisher.pem
+```
+
+### Automated GitHub Action for Model Releases
+Drop our composite action into any release workflow so every new quant automatically publishes a signed manifest + `.torrent`:
+
+```yaml
+- uses: Ahkeylay/spore/.github/actions/mint-release@main
+  with:
+    model-id: org/MyModel-GGUF
+    from-hf: org/MyModel-GGUF
+    private-key-pem: ${{ secrets.SPORE_SIGNING_KEY }}
+```
+
+---
+
+## Build from Source
+
+Requires Go ≥ 1.27 (`CGO_ENABLED=0`):
+
+```sh
+git clone https://github.com/Ahkeylay/spore && cd spore
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o spore ./cmd/spore
+```
+
+Prebuilt static binaries for `windows/amd64`, `linux/amd64`, `linux/arm64`, and `darwin/arm64` are attached to each release with `SHA256SUMS.txt`.

@@ -25,6 +25,18 @@ func TestResolveBinary_ExplicitFile(t *testing.T) {
 }
 
 func TestResolveBinary_ExplicitMissingFails(t *testing.T) {
+	// Even when a valid llama-server exists on PATH, an explicit missing --bin
+	// must error rather than silently launching a different binary.
+	pathDir := t.TempDir()
+	name := "llama-server"
+	if runtime.GOOS == "windows" {
+		name = "llama-server.exe"
+	}
+	if err := os.WriteFile(filepath.Join(pathDir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", pathDir)
+
 	missing := filepath.Join(t.TempDir(), "definitely-not-here")
 	_, err := ResolveBinary(missing)
 	if err == nil {
@@ -98,27 +110,31 @@ func TestResolveBinary_PathLookup(t *testing.T) {
 }
 
 func TestResolveBinary_IgnoresNonExecutableSiblings(t *testing.T) {
-	// LM Studio backends ship llama-server-impl.dll, .pdb, .lib next to the
-	// real binary. The glob must never select them, even when newer than the
-	// executable. Simulates Windows layout (.exe + .dll siblings).
+	// Managed ~/.spore/bin/llama.cpp directories ship sibling .dll, .pdb, .lib
+	// (and .so/.dylib on Unix) next to the real binary. The glob must never
+	// select them, even when newer than the executable.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("PATH", "")
 	t.Setenv(EnvBin, "")
 
-	backends := filepath.Join(home, ".lmstudio", "extensions", "backends", "cuda-12.8")
+	backends := filepath.Join(home, ".spore", "bin", "llama.cpp", "build")
 	if err := os.MkdirAll(backends, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exe := filepath.Join(backends, "llama-server.exe")
-	if err := os.WriteFile(exe, []byte("MZ-fake"), 0o644); err != nil {
+	binName := "llama-server"
+	if runtime.GOOS == "windows" {
+		binName = "llama-server.exe"
+	}
+	exe := filepath.Join(backends, binName)
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Sibling non-executables, all NEWER than the .exe.
-	for _, sib := range []string{"llama-server-impl.dll", "llama-server.pdb", "llama-server.lib"} {
+	// Sibling non-executables, all NEWER than the real binary.
+	for _, sib := range []string{"llama-server-impl.dll", "llama-server.pdb", "llama-server.lib", "llama-server.so", "llama-server.dylib"} {
 		p := filepath.Join(backends, sib)
-		if err := os.WriteFile(p, []byte("not-a-program"), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte("not-a-program"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		future := time.Now().Add(24 * time.Hour)
@@ -132,7 +148,7 @@ func TestResolveBinary_IgnoresNonExecutableSiblings(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if filepath.Clean(got) != filepath.Clean(exe) {
-		t.Fatalf("selected %q, want the .exe %q (dll/pdb/lib must be ignored)", got, exe)
+		t.Fatalf("selected %q, want %q (dll/pdb/lib/so/dylib must be ignored)", got, exe)
 	}
 }
 
@@ -161,30 +177,33 @@ func TestResolveBinary_UnixSkipsNonExecutableBit(t *testing.T) {
 }
 
 func TestResolveBinary_NewestInstallWins(t *testing.T) {
-	// Point HOME at a temp dir containing a fake LM Studio backend layout so
-	// the common-install glob path is exercised deterministically.
+	// Point HOME at a temp dir containing two standard user bin installs so
+	// the newest-wins selection path is exercised deterministically.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv(EnvBin, "")
 
 	ext := ""
-	mode := os.FileMode(0o755)
 	if runtime.GOOS == "windows" {
-		ext = ".exe" // exact-name globs on Windows; Unix needs the exec bit
-	} else {
-		mode = 0o644 // exec-bit check is Unix-only; keep perms permissive
+		ext = ".exe"
 	}
-	backends := filepath.Join(home, ".lmstudio", "extensions", "backends")
-	older := filepath.Join(backends, "cpu-old", "llama-server"+ext)
-	newer := filepath.Join(backends, "cuda-new", "llama-server"+ext)
+	older := filepath.Join(home, ".local", "bin", "llama-server"+ext)
+	newer := filepath.Join(home, "bin", "llama-server"+ext)
 	for _, p := range []string{older, newer} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), mode); err != nil {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	now := time.Now()
+	if err := os.Chtimes(older, now.Add(-2*time.Hour), now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newer, now.Add(-1*time.Hour), now.Add(-1*time.Hour)); err != nil {
+		t.Fatal(err)
 	}
 	// Ensure PATH lookups can't interfere.
 	t.Setenv("PATH", "")
@@ -230,5 +249,163 @@ func TestRun_UsesResolvedBinary(t *testing.T) {
 	}
 	if got != bin {
 		t.Fatalf("resolve mismatch: %q", got)
+	}
+}
+
+func TestPickReleaseAsset(t *testing.T) {
+	assets := []ghAsset{
+		{Name: "cudart-llama-bin-win-cuda-12.4-x64.zip"},
+		{Name: "llama-b5000-bin-win-vulkan-x64.zip"},
+		{Name: "llama-b5000-bin-macos-arm64.tar.gz"},
+		{Name: "llama-b5000-bin-macos-x64.tar.gz"},
+		{Name: "llama-b5000-bin-ubuntu-vulkan-x64.tar.gz"},
+	}
+	win, ok := pickReleaseAsset(assets, "windows", "amd64")
+	if !ok || win.Name != "llama-b5000-bin-win-vulkan-x64.zip" {
+		t.Fatalf("windows/amd64 got %+v ok=%v", win, ok)
+	}
+	macIntel, ok := pickReleaseAsset(assets, "darwin", "amd64")
+	if !ok || macIntel.Name != "llama-b5000-bin-macos-x64.tar.gz" {
+		t.Fatalf("darwin/amd64 got %+v ok=%v", macIntel, ok)
+	}
+	macArm, ok := pickReleaseAsset(assets, "darwin", "arm64")
+	if !ok || macArm.Name != "llama-b5000-bin-macos-arm64.tar.gz" {
+		t.Fatalf("darwin/arm64 got %+v ok=%v", macArm, ok)
+	}
+	lin, ok := pickReleaseAsset(assets, "linux", "amd64")
+	if !ok || lin.Name != "llama-b5000-bin-ubuntu-vulkan-x64.tar.gz" {
+		t.Fatalf("linux/amd64 got %+v ok=%v", lin, ok)
+	}
+}
+
+func TestResolveBinary_ManagedSporeBeatsLMStudio(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", "")
+	t.Setenv(EnvBin, "")
+
+	name := "llama-server"
+	if runtime.GOOS == "windows" {
+		name = "llama-server.exe"
+	}
+	managed := filepath.Join(home, ".spore", "bin", "llama.cpp", name)
+	lmstudio := filepath.Join(home, ".lmstudio", "extensions", "backends", "cuda-new", name)
+	for _, p := range []string{managed, lmstudio} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Make LM Studio NEWER than managed install; managed install must still win!
+	future := time.Now().Add(24 * time.Hour)
+	if err := os.Chtimes(lmstudio, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ResolveBinary("")
+	if err != nil {
+		t.Fatalf("ResolveBinary: %v", err)
+	}
+	if filepath.Clean(got) != filepath.Clean(managed) {
+		t.Fatalf("managed ~/.spore/bin should beat newer LM Studio backend: got %q, want %q", got, managed)
+	}
+}
+
+func TestPrependLibEnv(t *testing.T) {
+	var varName string
+	switch runtime.GOOS {
+	case "windows":
+		varName = "PATH"
+	case "darwin":
+		varName = "DYLD_LIBRARY_PATH"
+	default:
+		varName = "LD_LIBRARY_PATH"
+	}
+	env := prependLibEnv([]string{"FOO=bar", varName + "=/existing"}, []string{"/vendor/cuda"})
+	found := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, varName+"=") {
+			found = true
+			if !strings.Contains(kv, "/vendor/cuda") || !strings.Contains(kv, "/existing") {
+				t.Fatalf("unexpected env entry: %q", kv)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected %s in env: %v", varName, env)
+	}
+}
+
+func TestCommonInstallGlobs_ExcludesThirdPartyPrivateApps(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", "")
+	t.Setenv(EnvBin, "")
+
+	name := "llama-server"
+	if runtime.GOOS == "windows" {
+		name = "llama-server.exe"
+	}
+	for _, rel := range []string{
+		filepath.Join(".docker", "bin", "inference", name),
+		filepath.Join(".lmstudio", "extensions", "backends", "cuda-12", name),
+	} {
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, cand := range FindAllCandidates() {
+		low := strings.ToLower(filepath.ToSlash(cand))
+		if strings.Contains(low, "/.docker/bin/inference/") || strings.Contains(low, "/.lmstudio/extensions/backends/") {
+			t.Fatalf("third-party private app binary must not be auto-selected: %q", cand)
+		}
+	}
+}
+
+func TestPickReleaseAssets_WindowsNVIDIAPrefersCudaPair(t *testing.T) {
+	assets := []ghAsset{
+		{Name: "cudart-llama-bin-win-cuda-12.4-x64.zip"},
+		{Name: "llama-b5500-bin-win-cuda-12.4-x64.zip"},
+		{Name: "llama-b5500-bin-win-vulkan-x64.zip"},
+		{Name: "llama-b5500-bin-win-cpu-x64.zip"},
+	}
+	got, label, ok := pickReleaseAssets(assets, "windows", "amd64", "NVIDIA", "auto")
+	if !ok || len(got) != 2 {
+		t.Fatalf("expected CUDA + cudart pair for Windows NVIDIA, got %+v (%s, ok=%v)", got, label, ok)
+	}
+	if !strings.Contains(got[0].Name, "bin-win-cuda-12.4") || !strings.Contains(got[1].Name, "cudart") {
+		t.Fatalf("unexpected CUDA pair: %+v", got)
+	}
+
+	// Non-NVIDIA (AMD) on Windows should pick Vulkan.
+	gotAMD, _, ok := pickReleaseAssets(assets, "windows", "amd64", "AMD", "auto")
+	if !ok || len(gotAMD) != 1 || !strings.Contains(gotAMD[0].Name, "vulkan") {
+		t.Fatalf("expected Vulkan for AMD, got %+v", gotAMD)
+	}
+
+	// Explicit vulkan override on NVIDIA should pick Vulkan.
+	gotVulk, _, ok := pickReleaseAssets(assets, "windows", "amd64", "NVIDIA", "vulkan")
+	if !ok || len(gotVulk) != 1 || !strings.Contains(gotVulk[0].Name, "vulkan") {
+		t.Fatalf("expected Vulkan override, got %+v", gotVulk)
+	}
+}
+
+func TestDetectComputeDevice(t *testing.T) {
+	dev, ok := DetectComputeDevice("ggml_cuda_init: found 1 CUDA devices:\n  Device 0: NVIDIA GeForce RTX 4070, compute capability 8.9\nllm_load_tensors: offloaded 29/29 layers to GPU\n")
+	if !ok || !strings.Contains(dev, "CUDA") || !strings.Contains(dev, "RTX 4070") {
+		t.Fatalf("expected CUDA RTX 4070, got %q ok=%v", dev, ok)
+	}
+	devCPU, okCPU := DetectComputeDevice("llm_load_tensors: offloaded 0/29 layers to GPU\n")
+	if okCPU {
+		t.Fatalf("expected CPU-only when 0 layers offloaded, got %q", devCPU)
 	}
 }

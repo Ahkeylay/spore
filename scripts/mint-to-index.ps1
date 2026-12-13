@@ -1,13 +1,13 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Mint a model with llama-p2p and publish it to the static index repo.
+    Mint a model with spore and publish it to the static index repo.
 
 .DESCRIPTION
-    Runs `llama-p2p.exe mint`, moves the generated <org>/<repo>.manifest.json
+    Runs `spore.exe mint`, moves the generated <org>/<repo>.manifest.json
     into <IndexRoot>\manifests\<org>\<repo>.manifest.json, and rewrites
     <IndexRoot>\index.json (JSON array of relative manifest paths) for
-    `llama-p2p seed-cache --index`.
+    `spore seed-cache --index`.
 
 .EXAMPLE
     .\scripts\mint-to-index.ps1 -ModelId unsloth/Qwen3.8-27B-GGUF `
@@ -26,7 +26,9 @@ param(
 
     [string[]]$WebSeed = @(),
 
-    [string]$IndexRoot = "C:\dev\llama-p2p-index",
+    [string]$IndexRoot = "C:\dev\spore-index",
+
+    [string]$IndexBaseUrl = "https://raw.githubusercontent.com/Ahkeylay/spore-index/main",
 
     [string]$Binary = ""
 )
@@ -34,7 +36,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (-not $Binary) {
-    $Binary = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "..\llama-p2p.exe"
+    $Binary = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "..\spore.exe"
 }
 
 $parts = $ModelId -split "/"
@@ -46,13 +48,17 @@ $baseName = "${org}__${repo}"
 
 $Binary = (Resolve-Path $Binary).Path
 
-# 1. Mint into the index repo's manifests dir
+# 1. Mint into the index repo's manifests dir (include --torrent-url for instant remote metadata)
 $mintArgs = @(
     "mint",
     "--model-id", $ModelId,
     "--key", $KeyPath,
     "--out-dir", "$IndexRoot\manifests\$org"
 )
+if ($IndexBaseUrl) {
+    $torrentUrl = ($IndexBaseUrl.TrimEnd("/")) + "/torrents/$org/$repo.torrent"
+    $mintArgs += @("--torrent-url", $torrentUrl)
+}
 foreach ($ws in $WebSeed) { $mintArgs += @("--webseed", $ws) }
 $mintArgs += $ModelPath
 
@@ -65,8 +71,8 @@ $dst = Join-Path $IndexRoot "manifests\$org\$repo.manifest.json"
 if (-not (Test-Path $src)) { throw "expected mint output not found: $src" }
 Move-Item -Force $src $dst
 
-# mint also writes the .torrent next to the manifest; keep it in a sibling
-# cache dir (not part of the JSON index) for offline/cached seeding
+# mint also writes the .torrent next to the manifest; keep it in torrents/<org>/<repo>.torrent
+# for instant metadata & BEP-52 piece layers on remote and local pulls
 $srcTorrent = Join-Path $IndexRoot "manifests\$org\$baseName.torrent"
 if (Test-Path $srcTorrent) {
     $torrentDir = Join-Path $IndexRoot "torrents\$org"
@@ -74,19 +80,22 @@ if (Test-Path $srcTorrent) {
     Move-Item -Force $srcTorrent (Join-Path $torrentDir "$repo.torrent")
 }
 
-# 3. Update index.json: JSON array of relative manifest paths, sorted & deduped
+# 3. Update index.json: JSON array of relative manifest paths (manifests/<org>/<repo>.manifest.json),
+#    sorted & deduped, written as UTF-8 WITHOUT BOM so standard JSON parsers accept it cleanly.
 $manifestsDir = Join-Path $IndexRoot "manifests"
 $rel = @()
 Get-ChildItem $manifestsDir -Recurse -Filter *.manifest.json | ForEach-Object {
-    $rel += ($_.FullName.Substring($manifestsDir.Length).TrimStart("\", "/") -replace "\\", "/")
+    $sub = ($_.FullName.Substring($manifestsDir.Length).TrimStart("\", "/") -replace "\\", "/")
+    $rel += "manifests/$sub"
 }
 $rel = @($rel | Sort-Object -Unique)
 
 # Force array serialization even with a single entry (ConvertTo-Json collapses
 # 1-element arrays to scalars without -Depth/array wrap handling)
 $quoted = ($rel | ForEach-Object { '"' + ($_ -replace '\\','\\\\' -replace '"','\"') + '"' }) -join ", "
-$out = "{""manifests"": [$quoted]}"
-Set-Content -Path (Join-Path $IndexRoot "index.json") -Value $out -Encoding UTF8
+$out = "{""manifests"": [$quoted]}`n"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $IndexRoot "index.json"), $out, $utf8NoBom)
 
 Write-Host ""
 Write-Host "Published $ModelId -> $dst"

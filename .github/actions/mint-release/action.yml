@@ -1,0 +1,104 @@
+name: "Mint spore Signed Release"
+description: "Build a hybrid BEP-52 .torrent and Ed25519-signed spore manifest from local GGUF weights or a Hugging Face repo."
+
+inputs:
+  model-id:
+    description: "Canonical model ID (<org>/<repo>)"
+    required: true
+  private-key-pem:
+    description: "Ed25519 private key PEM (pass via GitHub Actions secret)"
+    required: true
+  model-path:
+    description: "Local directory or file containing GGUFs and release docs (optional if from-hf is set)"
+    required: false
+    default: ""
+  from-hf:
+    description: "Stage files directly from a Hugging Face repo (e.g. unsloth/Qwen3-27B-GGUF)"
+    required: false
+    default: ""
+  hf-quant:
+    description: "Optional quant filter when staging with from-hf (e.g. Q4_K_M)"
+    required: false
+    default: ""
+  hf-token:
+    description: "Optional Hugging Face token for gated repos"
+    required: false
+    default: ""
+  publisher:
+    description: "Optional publisher handle"
+    required: false
+    default: ""
+  webseed:
+    description: "Optional HTTP BEP-19 WebSeed mirror URL"
+    required: false
+    default: ""
+  torrent-url:
+    description: "Optional public URL where the minted .torrent will be served"
+    required: false
+    default: ""
+  out-dir:
+    description: "Output directory for minted .manifest.json and .torrent"
+    required: false
+    default: "dist/spore"
+  version:
+    description: "spore release tag to use (default: latest)"
+    required: false
+    default: "latest"
+
+outputs:
+  manifest-path:
+    description: "Path to the minted signed .manifest.json"
+    value: ${{ steps.mint.outputs.manifest_path }}
+  torrent-path:
+    description: "Path to the minted hybrid BEP-52 .torrent"
+    value: ${{ steps.mint.outputs.torrent_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install spore
+      shell: bash
+      env:
+        SPORE_VERSION: ${{ inputs.version }}
+      run: |
+        curl -fsSL https://raw.githubusercontent.com/Ahkeylay/spore/main/scripts/install.sh | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - name: Mint signed manifest & BEP-52 torrent
+      id: mint
+      shell: bash
+      env:
+        PRIVATE_KEY_PEM: ${{ inputs.private-key-pem }}
+        HF_TOKEN: ${{ inputs.hf-token }}
+      run: |
+        set -euo pipefail
+        KEY_FILE="$(mktemp)"
+        trap 'rm -f "$KEY_FILE"' EXIT
+        printf '%s\n' "$PRIVATE_KEY_PEM" > "$KEY_FILE"
+        chmod 600 "$KEY_FILE"
+
+        ARGS=(mint --model-id "${{ inputs.model-id }}" --key "$KEY_FILE" --out-dir "${{ inputs.out-dir }}")
+        if [ -n "${{ inputs.publisher }}" ]; then
+          ARGS+=(--publisher "${{ inputs.publisher }}")
+        fi
+        if [ -n "${{ inputs.webseed }}" ]; then
+          ARGS+=(--webseed "${{ inputs.webseed }}")
+        fi
+        if [ -n "${{ inputs.torrent-url }}" ]; then
+          ARGS+=(--torrent-url "${{ inputs.torrent-url }}")
+        fi
+        if [ -n "${{ inputs.from-hf }}" ]; then
+          ARGS+=(--from-hf "${{ inputs.from-hf }}")
+          if [ -n "${{ inputs.hf-quant }}" ]; then
+            ARGS+=(--hf-quant "${{ inputs.hf-quant }}")
+          fi
+        else
+          ARGS+=("${{ inputs.model-path }}")
+        fi
+
+        spore "${ARGS[@]}"
+
+        BASE="${{ inputs.model-id }}"
+        BASE="${BASE//\//__}"
+        echo "manifest_path=${{ inputs.out-dir }}/${BASE}.manifest.json" >> "$GITHUB_OUTPUT"
+        echo "torrent_path=${{ inputs.out-dir }}/${BASE}.torrent" >> "$GITHUB_OUTPUT"

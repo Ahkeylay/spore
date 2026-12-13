@@ -1,4 +1,4 @@
-module llama-p2p
+module spore
 
 go 1.27.4
 

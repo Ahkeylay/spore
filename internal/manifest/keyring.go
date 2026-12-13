@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,7 +17,7 @@ const (
 )
 
 // TOFU keyring: a JSON map of org -> base64 Ed25519 pubkey persisted at
-// ~/.llama-p2p/trusted_keys.json. First manifest seen for an org pins its
+// ~/.spore/trusted_keys.json. First manifest seen for an org pins its
 // publisher key; later manifests for the same org under a different key are a
 // hard error (possible key-swap / MITM). Zero new dependencies.
 type Keyring struct {
@@ -37,7 +38,7 @@ func KeyringPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve home dir: %w", err)
 	}
-	return filepath.Join(home, ".llama-p2p", "trusted_keys.json"), nil
+	return filepath.Join(home, ".spore", "trusted_keys.json"), nil
 }
 
 // DefaultKeyring loads (or lazily creates) the shared keyring at the default path.
@@ -63,6 +64,7 @@ func NewKeyring(path string) (*Keyring, error) {
 		}
 		return nil, err
 	}
+	b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 	if len(b) > 0 {
 		if err := json.Unmarshal(b, &kr.keys); err != nil {
 			return nil, fmt.Errorf("corrupt keyring %s: %w", path, err)
@@ -80,7 +82,8 @@ func (k *Keyring) Get(org string) (string, bool) {
 }
 
 func (k *Keyring) saveLocked() error {
-	if err := os.MkdirAll(filepath.Dir(k.path), 0o755); err != nil {
+	dir := filepath.Dir(k.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	// Deterministic output: sorted keys, stable file for diffs/reviews.
@@ -97,7 +100,31 @@ func (k *Keyring) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(k.path, b, 0o600)
+	// Write atomically via temp file + rename so crashes cannot truncate trusted_keys.json.
+	tmp, err := os.CreateTemp(dir, ".trusted_keys-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, k.path); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // Pin records (or intentionally overwrites) the key for org.
@@ -120,9 +147,13 @@ func (k *Keyring) CheckOrPin(org, pubkey string) (string, error) {
 		// Nothing trustworthy to pin against (e.g. magnet-only source).
 		return KeyStatusMatched, nil
 	}
-	pinned, ok := k.Get(org)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	pinned, ok := k.keys[org]
 	if !ok {
-		if err := k.Pin(org, pubkey); err != nil {
+		k.keys[org] = pubkey
+		if err := k.saveLocked(); err != nil {
+			delete(k.keys, org)
 			return "", err
 		}
 		return KeyStatusPinned, nil
@@ -149,7 +180,32 @@ func OrgFromModelID(modelID string) string {
 	return modelID
 }
 
-// Orgs lists all pinned orgs (for a future `keyring list`-style command).
+// Revoke removes a pinned publisher key for org from the keyring.
+func (k *Keyring) Revoke(org string) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, ok := k.keys[org]; !ok {
+		return false, nil
+	}
+	delete(k.keys, org)
+	if err := k.saveLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Snapshot returns a copy of all pinned org -> pubkey entries.
+func (k *Keyring) Snapshot() map[string]string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make(map[string]string, len(k.keys))
+	for org, key := range k.keys {
+		out[org] = key
+	}
+	return out
+}
+
+// Orgs lists all pinned orgs (for `keyring list`).
 func (k *Keyring) Orgs() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()

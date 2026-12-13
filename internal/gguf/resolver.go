@@ -37,8 +37,8 @@ type Selection struct {
 
 var (
 	shardRe  = regexp.MustCompile(`(?i)-(\d{5})-of-(\d{5})\.gguf$`)
-	mmprojRe = regexp.MustCompile(`(?i)(^|[/_-])mmproj.*\.gguf$`)
-	quantRe  = regexp.MustCompile(`(?i)(?:^|[._/-])((?:UD-)?(?:IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[2-8]_[01K](?:_[A-Z0-9]+)?|TQ[12]_0|MXFP4(?:_MOE)?|BF16|F16|F32))(?:[._/-]|$)`)
+	mmprojRe = regexp.MustCompile(`(?i)(^|[./_-])mmproj.*\.gguf$`)
+	quantRe  = regexp.MustCompile(`(?i)(?:^|[._/-])((?:UD-)?(?:IQ[1-4]_(?:XXS|XS|S|M|NL)|Q4_0_(?:4_4|4_8|8_8)|Q[2-8]_[01K](?:_[A-Z0-9]+)?|TQ[12]_0|MXFP4(?:_MOE)?|F8_E4M3|BF16|FP16|FP32|F16|F32))(?:[._/-]|$)`)
 )
 
 // ParseTarget splits "org/repo:Q4_K_M" without mangling magnet:? URIs, URLs, or Windows paths (C:\...).
@@ -108,6 +108,22 @@ func InspectFile(rel string, size int64) (ParsedFile, bool) {
 	return pf, true
 }
 
+// InspectFileOnDisk runs filename inspection and, when no quant tag is present
+// in the filename (Quant == "DEFAULT"), falls back to parsing general.file_type
+// directly from the GGUF binary header on disk.
+func InspectFileOnDisk(rel, absPath string, size int64) (ParsedFile, bool) {
+	pf, ok := InspectFile(rel, size)
+	if !ok {
+		return pf, false
+	}
+	if pf.Quant == "DEFAULT" && absPath != "" {
+		if hq, err := ReadHeaderQuant(absPath); err == nil && hq != "" {
+			pf.Quant = hq
+		}
+	}
+	return pf, true
+}
+
 func SelectFiles(entries []FileEntry, quantFilter string, wantMMProj bool) (Selection, error) {
 	var models []ParsedFile
 	var mmprojs []ParsedFile
@@ -152,12 +168,20 @@ func SelectFiles(entries []FileEntry, quantFilter string, wantMMProj bool) (Sele
 				matched = append(matched, m)
 			}
 		}
-		// Pass 2: fallback to case-insensitive substring match against full relative path
+		// Pass 2: fallback to case-insensitive substring match against full relative path,
+		// rejecting ambiguous substrings that match more than one distinct quant.
 		if len(matched) == 0 {
 			needle := strings.ToLower(qFilter)
 			for _, m := range models {
 				if strings.Contains(strings.ToLower(m.Path), needle) {
 					matched = append(matched, m)
+				}
+			}
+			if len(matched) > 1 {
+				byMatch := groupByQuant(matched)
+				if len(byMatch) > 1 {
+					return Selection{}, fmt.Errorf("quant filter %q is ambiguous (matched: %s); specify an exact quant",
+						quantFilter, strings.Join(sortedKeys(byMatch), ", "))
 				}
 			}
 		}

@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
@@ -204,9 +205,12 @@ func BuildHybridTorrent(rootPath string, pieceLength int64, webSeeds []string, t
 		var fileRoot [32]byte
 		hasRoot := readTotal > 0
 		if hasRoot {
-			if readTotal <= pieceLength {
-				// Single-piece or smaller file: pad only to next power of 2 of actual blocks, omit from piece layers
+			if readTotal < pieceLength {
+				// Smaller than one piece: pad only to next power of 2 of actual blocks, omit from piece layers.
 				fileRoot = merkleRoot(curBlocks, 0, zeroHashes)
+			} else if readTotal == pieceLength {
+				// Exactly one piece: the read loop already flushed curBlocks into pieceRoots[0]; omit from piece layers.
+				fileRoot = pieceRoots[0]
 			} else {
 				if len(curBlocks) > 0 {
 					for len(curBlocks) < blocksPerPiece {
@@ -297,11 +301,11 @@ func BuildHybridTorrent(rootPath string, pieceLength int64, webSeeds []string, t
 		AnnounceList: announceList,
 		UrlList:      metainfo.UrlList(webSeeds),
 		PieceLayers:  pieceLayers,
-		CreatedBy:    "llama-p2p/1.0",
+		CreatedBy:    "spore/1.0",
 		CreationDate: time.Now().Unix(),
 	}
 
-	var buf strings.Builder
+	var buf bytes.Buffer
 	if err := mi.Write(&buf); err != nil {
 		return nil, err
 	}
@@ -310,7 +314,7 @@ func BuildHybridTorrent(rootPath string, pieceLength int64, webSeeds []string, t
 
 	return &MintResult{
 		MetaInfo:     mi,
-		TorrentBytes: []byte(buf.String()),
+		TorrentBytes: buf.Bytes(),
 		InfoHashV1:   ihV1Hex,
 		InfoHashV2:   ihV2Hex,
 		Magnet:       magnet,

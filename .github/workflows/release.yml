@@ -18,26 +18,42 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Vet and test
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go vet ./...
+          go test -v ./...
+
       - name: Cross-compile static binaries
         env:
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/llama-p2p-windows-amd64.exe ./cmd/llama-p2p
-          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/llama-p2p-linux-amd64   ./cmd/llama-p2p
-          GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/llama-p2p-linux-arm64   ./cmd/llama-p2p
-          GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/llama-p2p-darwin-arm64  ./cmd/llama-p2p
+          LDFLAGS="-s -w -X main.version=${GITHUB_REF_NAME}"
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o dist/spore-windows-amd64.exe ./cmd/spore
+          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o dist/spore-linux-amd64       ./cmd/spore
+          GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o dist/spore-linux-arm64       ./cmd/spore
+          GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o dist/spore-darwin-arm64      ./cmd/spore
+          GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o dist/spore-darwin-amd64      ./cmd/spore
 
       - name: Generate SHA256SUMS.txt
         working-directory: dist
-        run: sha256sum llama-p2p-* > SHA256SUMS.txt
+        run: sha256sum spore-* > SHA256SUMS.txt
+
+      - name: Generate Homebrew, Scoop & WinGet package manifests
+        run: sh scripts/gen-packages.sh "${GITHUB_REF_NAME}" dist
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            dist/llama-p2p-windows-amd64.exe
-            dist/llama-p2p-linux-amd64
-            dist/llama-p2p-linux-arm64
-            dist/llama-p2p-darwin-arm64
+            dist/spore-windows-amd64.exe
+            dist/spore-linux-amd64
+            dist/spore-linux-arm64
+            dist/spore-darwin-arm64
+            dist/spore-darwin-amd64
             dist/SHA256SUMS.txt
+            dist/packages/spore.rb
+            dist/packages/spore.json
+            dist/packages/Ahkeylay.Spore.yaml

@@ -20,21 +20,27 @@ import (
 	"github.com/anacrolix/torrent/bencode"
 	"golang.org/x/time/rate"
 
-	"llama-p2p/internal/gguf"
-	"llama-p2p/internal/manifest"
+	"spore/internal/gguf"
+	"spore/internal/hw"
+	"spore/internal/manifest"
+	"spore/internal/ui"
 )
 
 type Config struct {
-	SaveDir       string
-	ListenPort    int
-	MaxUploadKBps int // 0 = unlimited
-	Seed          bool
+	SaveDir          string
+	ListenPort       int
+	AutoPortFallback bool // if true and ListenPort is busy, fall back to an ephemeral port (0)
+	MaxUploadKBps    int  // 0 = unlimited
+	Seed             bool
+	NoUpload         bool // disable all uploading (even during download)
+	LANOnly          bool // disable DHT, public trackers, WebSeeds & UPnP; use BEP-14 LAN multicast + explicit --peer only
 }
 
 type Engine struct {
 	client  *torrent.Client
 	saveDir string
 	seed    bool
+	lsd     *lsdService
 }
 
 type PullResult struct {
@@ -45,17 +51,25 @@ type PullResult struct {
 	LocalFiles       map[string]string // manifest/torrent rel path -> local disk path
 }
 
-func NewEngine(cfg Config) (*Engine, error) {
-	if err := os.MkdirAll(cfg.SaveDir, 0o755); err != nil {
-		return nil, err
-	}
+// SessionStats captures transfer stats collected across one session.
+type SessionStats struct {
+	UploadedBytes   int64
+	DownloadedBytes int64
+	PeakPeers       int
+}
 
+func newTorrentClientConfig(cfg Config, listenPort int) *torrent.ClientConfig {
 	tcfg := torrent.NewDefaultClientConfig()
 	tcfg.DataDir = cfg.SaveDir
 	tcfg.Seed = cfg.Seed
-	tcfg.NoUpload = !cfg.Seed
-	if cfg.ListenPort > 0 {
-		tcfg.ListenPort = cfg.ListenPort
+	tcfg.NoUpload = cfg.NoUpload
+	tcfg.ListenPort = listenPort
+	tcfg.DisablePEX = false
+	if cfg.LANOnly {
+		tcfg.NoDHT = true
+		tcfg.DisableTrackers = true
+		tcfg.DisableWebseeds = true
+		tcfg.NoDefaultPortForwarding = true
 	}
 	if cfg.MaxUploadKBps > 0 {
 		bps := cfg.MaxUploadKBps * 1024
@@ -65,22 +79,52 @@ func NewEngine(cfg Config) (*Engine, error) {
 		}
 		tcfg.UploadRateLimiter = rate.NewLimiter(rate.Limit(bps), burst)
 	}
+	return tcfg
+}
 
-	cl, err := torrent.NewClient(tcfg)
+func NewEngine(cfg Config) (*Engine, error) {
+	if err := os.MkdirAll(cfg.SaveDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	port := cfg.ListenPort
+	if port < 0 {
+		port = 0
+	}
+	cl, err := torrent.NewClient(newTorrentClientConfig(cfg, port))
+	if err != nil && cfg.AutoPortFallback && port > 0 {
+		fmt.Fprintf(os.Stderr, "[spore] port %d busy (%v), falling back to an ephemeral port\n", port, err)
+		cl, err = torrent.NewClient(newTorrentClientConfig(cfg, 0))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("start torrent engine: %w", err)
 	}
 
-	return &Engine{
+	eng := &Engine{
 		client:  cl,
 		saveDir: cfg.SaveDir,
 		seed:    cfg.Seed,
-	}, nil
+		lsd:     startLSD(cl, cl.LocalPort()),
+	}
+	if cfg.LANOnly {
+		fmt.Fprintf(os.Stderr, "[spore] --lan-only active: DHT/trackers/WebSeeds disabled; BEP-14 LAN multicast active on port %d\n", cl.LocalPort())
+	}
+	return eng, nil
 }
 
 func (e *Engine) Close() {
+	if e.lsd != nil {
+		e.lsd.Close()
+	}
 	if e.client != nil {
 		e.client.Close()
+	}
+}
+
+// AnnounceLAN triggers an immediate BEP-14 multicast announce for a torrent.
+func (e *Engine) AnnounceLAN(t *torrent.Torrent) {
+	if e.lsd != nil && t != nil {
+		e.lsd.AnnounceNow(t.InfoHash().HexString())
 	}
 }
 
@@ -115,12 +159,12 @@ func AddRawSpec(ctx context.Context, cl *torrent.Client, spec *torrent.TorrentSp
 // byName maps lowercase filename -> candidate local files (name/size/path) as
 // collected by the seed-cache scan. The caller must have SHA-256 verified each
 // matched record before calling; any missing file or size mismatch is an error.
-func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]LocalFileCandidate) ([]byte, string, error) {
+func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]LocalFileCandidate) ([]byte, map[string]string, string, error) {
 	recs := make([]manifest.FileRecord, len(p.Files))
 	copy(recs, p.Files)
 	sort.Slice(recs, func(i, j int) bool { return recs[i].Path < recs[j].Path })
 	if len(recs) == 0 {
-		return nil, "", fmt.Errorf("manifest has no files")
+		return nil, nil, "", fmt.Errorf("manifest has no files")
 	}
 
 	type part struct {
@@ -130,7 +174,7 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 	}
 	var parts []part
 	for _, r := range recs {
-		name := strings.ToLower(path.Base(filepath.FromSlash(r.Path)))
+		name := strings.ToLower(path.Base(filepath.ToSlash(r.Path)))
 		var hit *LocalFileCandidate
 		for i := range byName[name] {
 			if byName[name][i].Size == r.Size {
@@ -139,13 +183,7 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 			}
 		}
 		if hit == nil {
-			if r.IsDoc {
-				// Release docs (README.md, PDFs, config.json) are optional for
-				// cache seeding; the infohash check below catches any drift.
-				fmt.Fprintf(os.Stderr, "[llama-p2p] seed-cache: doc file %s not present locally, skipping\n", r.Path)
-				continue
-			}
-			return nil, "", fmt.Errorf("local file for %s (%d bytes) not found under scan root", r.Path, r.Size)
+			return nil, nil, "", fmt.Errorf("local file for %s (%d bytes) not found under scan root", r.Path, r.Size)
 		}
 		parts = append(parts, part{
 			abs:  hit.Path,
@@ -163,7 +201,7 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 		pieceLength = ChoosePieceLength(total)
 	}
 	if pieceLength < bep52BlockSize || (pieceLength&(pieceLength-1)) != 0 {
-		return nil, "", fmt.Errorf("piece length %d must be a power of 2 >= %d", pieceLength, bep52BlockSize)
+		return nil, nil, "", fmt.Errorf("piece length %d must be a power of 2 >= %d", pieceLength, bep52BlockSize)
 	}
 
 	// BEP-52 merkle machinery — identical constants/helpers to the mint path.
@@ -205,7 +243,7 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 	for i, pt := range parts {
 		f, err := os.Open(pt.abs)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
 		var read int64
 		var pieceRoots [][32]byte
@@ -227,19 +265,21 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 			}
 			if rerr != nil {
 				f.Close()
-				return nil, "", rerr
+				return nil, nil, "", rerr
 			}
 		}
 		f.Close()
 		if read != pt.size {
-			return nil, "", fmt.Errorf("%s: read %d bytes, expected %d", strings.Join(pt.seg, "/"), read, pt.size)
+			return nil, nil, "", fmt.Errorf("%s: read %d bytes, expected %d", strings.Join(pt.seg, "/"), read, pt.size)
 		}
 
 		var fileRoot [32]byte
 		hasRoot := read > 0
 		if hasRoot {
-			if read <= pieceLength {
+			if read < pieceLength {
 				fileRoot = merkleRoot(curBlocks, 0, zeroHashes)
+			} else if read == pieceLength {
+				fileRoot = pieceRoots[0]
 			} else {
 				if len(curBlocks) > 0 {
 					for len(curBlocks) < blocksPerPiece {
@@ -318,12 +358,12 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 			computed := sha1.Sum(infoBytes)
 			ihHex := hex.EncodeToString(computed[:])
 			if p.InfoHashV1 != "" && ihHex == p.InfoHashV1 {
-				return infoBytes, ihHex, nil
+				return infoBytes, pieceLayers, ihHex, nil
 			}
 		}
 	}
 	if lastErr != nil {
-		return nil, "", lastErr
+		return nil, nil, "", lastErr
 	}
 	// No layout matched the manifest's infohash. Return the multi-file variant
 	// and let the caller report the mismatch.
@@ -341,10 +381,10 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 	}
 	infoBytes, err := bencode.Marshal(infoMap)
 	if err != nil {
-		return nil, "", fmt.Errorf("bencode rebuilt info: %w", err)
+		return nil, nil, "", fmt.Errorf("bencode rebuilt info: %w", err)
 	}
 	computed := sha1.Sum(infoBytes)
-	return infoBytes, hex.EncodeToString(computed[:]), nil
+	return infoBytes, pieceLayers, hex.EncodeToString(computed[:]), nil
 }
 
 // deriveMintRootName recovers the torrent root name the mint used
@@ -353,7 +393,7 @@ func RebuildLocalInfo(p manifest.Payload, scanRoot string, byName map[string][]L
 // parent directory name. This mirrors the mint's filepath.Base(absRoot) exactly.
 func deriveMintRootName(recs []manifest.FileRecord, singleFile bool) string {
 	if singleFile {
-		return path.Base(filepath.FromSlash(recs[0].Path))
+		return path.Base(filepath.ToSlash(recs[0].Path))
 	}
 	// Multi-file: the mint root was a directory; its base name is the name of
 	// the top-level directory all files share. If files sit at the repo root
@@ -393,6 +433,21 @@ type LocalFileCandidate struct {
 	Path string
 }
 
+func mergeUniqueStrings(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, s := range list {
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (e *Engine) PullGGUF(
 	ctx context.Context,
 	spec *torrent.TorrentSpec,
@@ -401,12 +456,14 @@ func (e *Engine) PullGGUF(
 	extraWebSeeds []string,
 	extraPeers []string,
 ) (*PullResult, error) {
-	spec.Webseeds = append(spec.Webseeds, extraWebSeeds...)
+	specCopy := *spec
+	specCopy.Webseeds = mergeUniqueStrings(spec.Webseeds, extraWebSeeds)
 
-	t, _, err := e.client.AddTorrentSpec(spec)
+	t, _, err := e.client.AddTorrentSpec(&specCopy)
 	if err != nil {
 		return nil, fmt.Errorf("add torrent spec: %w", err)
 	}
+	e.AnnounceLAN(t)
 
 	if len(extraPeers) > 0 {
 		peers := make([]torrent.PeerInfo, 0, len(extraPeers))
@@ -414,13 +471,15 @@ func (e *Engine) PullGGUF(
 			peers = append(peers, torrent.PeerInfo{Addr: torrent.StringAddr(p)})
 		}
 		t.AddPeers(peers)
-		fmt.Fprintf(os.Stderr, "[llama-p2p] added %d extra peer(s)\n", len(peers))
+		fmt.Fprintf(os.Stderr, "[spore] added %d extra peer(s)\n", len(peers))
 	}
 
-	fmt.Fprintln(os.Stderr, "[llama-p2p] resolving swarm metadata via DHT / trackers...")
+	sp := ui.StartSpinner("connecting to swarm peers & metadata...")
 	select {
 	case <-t.GotInfo():
+		sp.StopSuccess("swarm metadata ready")
 	case <-ctx.Done():
+		sp.StopFail()
 		return nil, ctx.Err()
 	}
 
@@ -435,6 +494,31 @@ func (e *Engine) PullGGUF(
 			Size: f.Length(),
 		})
 		fileByRel[rel] = f
+	}
+
+	if strings.EqualFold(strings.TrimSpace(quantFilter), "auto") {
+		prof := hw.Detect()
+		var recs []manifest.FileRecord
+		for _, ent := range entries {
+			if pf, ok := gguf.InspectFile(ent.Path, ent.Size); ok {
+				recs = append(recs, manifest.FileRecord{
+					Path:       pf.Path,
+					Size:       pf.Size,
+					Quant:      pf.Quant,
+					ShardIndex: pf.ShardIndex,
+					ShardCount: pf.ShardCount,
+					IsMMProj:   pf.IsMMProj,
+				})
+			}
+		}
+		quants, _ := manifest.BuildQuantSummaries(recs)
+		if best, ok := hw.RecommendQuant(quants, prof.EffectiveBudgetGB); ok {
+			quantFilter = best.Quant
+			fmt.Fprintf(os.Stderr, "[spore] :auto selected %s (~%.1f GB VRAM) for %s\n",
+				best.Quant, best.ApproxVRAMGB, prof.Summary)
+		} else {
+			quantFilter = ""
+		}
 	}
 
 	sel, err := gguf.SelectFiles(entries, quantFilter, wantMMProj)
@@ -458,7 +542,7 @@ func (e *Engine) PullGGUF(
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "[llama-p2p] selected quant %s (%d file(s), %.2f GB)\n",
+	fmt.Fprintf(os.Stderr, "[spore] selected quant %s (%d file(s), %.2f GB)\n",
 		sel.Quant, len(selected), float64(sel.TotalBytes)/(1024*1024*1024))
 
 	if err := waitSelectedFiles(ctx, t, selected, sel.TotalBytes); err != nil {
@@ -486,18 +570,19 @@ func (e *Engine) PullGGUF(
 
 // PullReadme selectively downloads ONLY README.md from the torrent (all other
 // files, including every .gguf shard, are cancelled) and returns its local
-// disk path. Used by `info --readme` for cheap release-doc previews.
+// disk path and relative torrent path. Used by `info --readme` for cheap release-doc previews.
 func (e *Engine) PullReadme(
 	ctx context.Context,
 	spec *torrent.TorrentSpec,
 	extraWebSeeds []string,
 	extraPeers []string,
-) (string, error) {
-	spec.Webseeds = append(spec.Webseeds, extraWebSeeds...)
+) (string, string, error) {
+	specCopy := *spec
+	specCopy.Webseeds = mergeUniqueStrings(spec.Webseeds, extraWebSeeds)
 
-	t, _, err := e.client.AddTorrentSpec(spec)
+	t, _, err := e.client.AddTorrentSpec(&specCopy)
 	if err != nil {
-		return "", fmt.Errorf("add torrent spec: %w", err)
+		return "", "", fmt.Errorf("add torrent spec: %w", err)
 	}
 	if len(extraPeers) > 0 {
 		peers := make([]torrent.PeerInfo, 0, len(extraPeers))
@@ -507,20 +592,24 @@ func (e *Engine) PullReadme(
 		t.AddPeers(peers)
 	}
 
-	fmt.Fprintln(os.Stderr, "[llama-p2p] resolving swarm metadata via DHT / trackers...")
+	sp := ui.StartSpinner("connecting to swarm for README.md...")
 	select {
 	case <-t.GotInfo():
+		sp.StopSuccess("swarm metadata ready")
 	case <-ctx.Done():
-		return "", ctx.Err()
+		sp.StopFail()
+		return "", "", ctx.Err()
 	}
 
 	var readme *torrent.File
+	var readmeRel string
 	var others []*torrent.File
 	for _, f := range t.Files() {
 		rel := strings.ReplaceAll(f.DisplayPath(), "\\", "/")
 		if strings.EqualFold(path.Base(rel), "readme.md") {
 			if readme == nil {
 				readme = f
+				readmeRel = rel
 				f.Download()
 				continue
 			}
@@ -528,18 +617,18 @@ func (e *Engine) PullReadme(
 		others = append(others, f)
 	}
 	if readme == nil {
-		return "", fmt.Errorf("no README.md in torrent %s", t.Name())
+		return "", "", fmt.Errorf("no README.md in torrent %s", t.Name())
 	}
 	for _, f := range others {
 		f.Cancel()
 	}
 
 	total := readme.Length()
-	fmt.Fprintf(os.Stderr, "[llama-p2p] fetching README.md (%d bytes)...\n", total)
+	fmt.Fprintf(os.Stderr, "[spore] fetching README.md (%s)...\n", formatBytes(total))
 	if err := waitSelectedFiles(ctx, t, []*torrent.File{readme}, total); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return resolveDiskPath(e.saveDir, t.Name(), readme), nil
+	return resolveDiskPath(e.saveDir, t.Name(), readme), readmeRel, nil
 }
 
 func (e *Engine) SeedDirectory(ctx context.Context, spec *torrent.TorrentSpec) (*torrent.Torrent, error) {
@@ -547,6 +636,7 @@ func (e *Engine) SeedDirectory(ctx context.Context, spec *torrent.TorrentSpec) (
 	if err != nil {
 		return nil, err
 	}
+	e.AnnounceLAN(t)
 	select {
 	case <-t.GotInfo():
 	case <-ctx.Done():
@@ -556,37 +646,70 @@ func (e *Engine) SeedDirectory(ctx context.Context, spec *torrent.TorrentSpec) (
 	return t, nil
 }
 
-func LogSeedingLoop(ctx context.Context, t *torrent.Torrent) {
+// SnapshotStats collects current uploaded/downloaded bytes and active peers across torrents.
+func SnapshotStats(torrents []*torrent.Torrent) SessionStats {
+	var s SessionStats
+	for _, t := range torrents {
+		if t == nil {
+			continue
+		}
+		st := t.Stats()
+		s.UploadedBytes += st.BytesWrittenData.Int64()
+		s.DownloadedBytes += st.BytesReadUsefulData.Int64()
+		s.PeakPeers += len(t.PeerConns())
+	}
+	return s
+}
+
+func LogSeedingLoop(ctx context.Context, t *torrent.Torrent) SessionStats {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 
 	var lastUp int64
+	var peakPeers int
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			st := t.Stats()
+			return SessionStats{
+				UploadedBytes:   st.BytesWrittenData.Int64(),
+				DownloadedBytes: st.BytesReadUsefulData.Int64(),
+				PeakPeers:       peakPeers,
+			}
 		case <-ticker.C:
 			st := t.Stats()
 			upTotal := st.BytesWrittenData.Int64()
 			upRate := float64(upTotal-lastUp) / 15.0 / (1024 * 1024)
+			if upRate < 0 {
+				upRate = 0
+			}
 			lastUp = upTotal
-			fmt.Fprintf(os.Stderr, "[llama-p2p] seeding | up: %.2f MB/s | uploaded: %.2f GB | peers: %d\n",
-				upRate, float64(upTotal)/(1024*1024*1024), len(t.PeerConns()))
+			peers := len(t.PeerConns())
+			if peers > peakPeers {
+				peakPeers = peers
+			}
+			fmt.Fprintf(os.Stderr, "[spore] seeding | up: %.2f MB/s | uploaded: %s | peers: %d\n",
+				upRate, formatBytes(upTotal), peers)
 		}
 	}
 }
 
 // LogAggregateSeeding reports combined upload rate, total uploaded bytes and
 // peer count across a set of torrents every 15 seconds until ctx is done.
-func LogAggregateSeeding(ctx context.Context, torrents []*torrent.Torrent) {
+func LogAggregateSeeding(ctx context.Context, torrents []*torrent.Torrent) SessionStats {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 
 	var lastUp int64
+	var peakPeers int
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			snap := SnapshotStats(torrents)
+			if peakPeers > snap.PeakPeers {
+				snap.PeakPeers = peakPeers
+			}
+			return snap
 		case <-ticker.C:
 			var up int64
 			var peers int
@@ -596,20 +719,51 @@ func LogAggregateSeeding(ctx context.Context, torrents []*torrent.Torrent) {
 				peers += len(t.PeerConns())
 			}
 			upRate := float64(up-lastUp) / 15.0 / (1024 * 1024)
+			if upRate < 0 {
+				upRate = 0
+			}
 			lastUp = up
-			fmt.Fprintf(os.Stderr, "[llama-p2p] seed-cache aggregate | up: %.2f MB/s | uploaded: %.2f GB | peers: %d | torrents: %d\n",
-				upRate, float64(up)/(1024*1024*1024), peers, len(torrents))
+			if peers > peakPeers {
+				peakPeers = peers
+			}
+			fmt.Fprintf(os.Stderr, "[spore] seed-cache aggregate | up: %.2f MB/s | uploaded: %s | peers: %d | torrents: %d\n",
+				upRate, formatBytes(up), peers, len(torrents))
 		}
 	}
 }
 
+func formatBytes(b int64) string {
+	const (
+		kb = 1024.0
+		mb = kb * 1024
+		gb = mb * 1024
+	)
+	fb := float64(b)
+	switch {
+	case fb >= gb:
+		return fmt.Sprintf("%.2f GB", fb/gb)
+	case fb >= mb:
+		return fmt.Sprintf("%.2f MB", fb/mb)
+	case fb >= kb:
+		return fmt.Sprintf("%.1f KB", fb/kb)
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
 func waitSelectedFiles(ctx context.Context, t *torrent.Torrent, files []*torrent.File, total int64) error {
+	if total == 0 {
+		fmt.Fprintln(os.Stderr, "[spore] download complete (0 B).")
+		return nil
+	}
+
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
 	var prevDone int64
 	var prevUp int64
 	prevTime := time.Now()
+	tick := 0
 
 	for {
 		var done int64
@@ -626,21 +780,29 @@ func waitSelectedFiles(ctx context.Context, t *torrent.Torrent, files []*torrent
 		st := t.Stats()
 		upBytes := st.BytesWrittenData.Int64()
 		downMBs := float64(done-prevDone) / dt / (1024 * 1024)
+		if downMBs < 0 {
+			downMBs = 0
+		}
 		upMBs := float64(upBytes-prevUp) / dt / (1024 * 1024)
-		pct := 0.0
-		if total > 0 {
-			pct = 100.0 * float64(done) / float64(total)
+		if upMBs < 0 {
+			upMBs = 0
+		}
+		pct := 100.0 * float64(done) / float64(total)
+		if pct > 100 {
+			pct = 100
 		}
 
-		fmt.Fprintf(os.Stderr, "\r[llama-p2p] %5.1f%% (%.2f / %.2f GB) | down %5.2f MB/s | up %5.2f MB/s | peers: %d   ",
-			pct,
-			float64(done)/(1024*1024*1024),
-			float64(total)/(1024*1024*1024),
+		fmt.Fprintf(os.Stderr, "\r  %s %s%5.1f%%%s (%s / %s) | down %5.2f MB/s | up %5.2f MB/s | peers: %d   ",
+			ui.Frame(tick), ui.Bold+ui.Mint, pct, ui.Reset,
+			formatBytes(done),
+			formatBytes(total),
 			downMBs, upMBs, len(t.PeerConns()),
 		)
+		tick++
 
-		if done >= total && total > 0 {
-			fmt.Fprintln(os.Stderr, "\n[llama-p2p] download complete & BitTorrent pieces verified.")
+		if done >= total {
+			fmt.Fprintf(os.Stderr, "\r  %s%s*%s  %sdownload complete & BitTorrent pieces verified.%s                                \n",
+				ui.Bold, ui.Mint, ui.Reset, ui.Cream, ui.Reset)
 			return nil
 		}
 

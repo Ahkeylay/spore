@@ -1,9 +1,8 @@
 package manifest
 
 import (
+	"bytes"
 	"crypto/ed25519"
-	"path"
-	"path/filepath"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -13,14 +12,19 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"llama-p2p/internal/gguf"
+	"spore/internal/gguf"
 )
 
-const SchemaV1 = "llama-p2p/manifest/v1"
+const (
+	SchemaV1       = "spore/manifest/v1"
+	LegacySchemaV1 = "llama-p2p/manifest/v1"
+)
 
 type FileRecord struct {
 	Path       string `json:"path"`
@@ -206,7 +210,7 @@ func Verify(m *SignedManifest, pinnedPubKeyB64 string) error {
 	if m == nil {
 		return errors.New("nil manifest")
 	}
-	if m.Payload.Schema != SchemaV1 {
+	if m.Payload.Schema != SchemaV1 && m.Payload.Schema != LegacySchemaV1 {
 		return fmt.Errorf("unsupported manifest schema %q", m.Payload.Schema)
 	}
 	if pinnedPubKeyB64 != "" && m.PubKeyEd25519 != pinnedPubKeyB64 {
@@ -258,6 +262,7 @@ func LoadFile(path string) (*SignedManifest, error) {
 }
 
 func ParseBytes(b []byte) (*SignedManifest, error) {
+	b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 	var m SignedManifest
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, err
