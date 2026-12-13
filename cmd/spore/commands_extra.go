@@ -170,7 +170,7 @@ func cmdSearch(args []string) error {
 		return nil
 	}
 
-	fmt.Printf("\n%-13s %-42s %s\n", "SOURCE", "MODEL", "DETAILS")
+	fmt.Printf("\n%-14s %s\n", "SOURCE", "MODEL")
 	fmt.Println(strings.Repeat("─", 86))
 	for _, r := range rows {
 		if r.Source == "P2P" {
@@ -186,10 +186,12 @@ func cmdSearch(args []string) error {
 			if r.HasMMProj {
 				parts = append(parts, "vision")
 			}
-			fmt.Printf("%-13s %-42s %s\n", "[P2P Verified]", fitWidth(r.ModelID, 42), strings.Join(parts, " · "))
+			fmt.Printf("%-14s %s\n", "[P2P Verified]", r.ModelID)
+			fmt.Printf("               %s\n", strings.Join(parts, " · "))
 		} else {
-			fmt.Printf("%-13s %-42s %s DLs · %s ★  (auto-seeds P2P on pull)\n",
-				"[Hugging Face]", fitWidth(r.ModelID, 42), hf.FormatCount(r.Downloads), hf.FormatCount(r.Likes))
+			fmt.Printf("%-14s %s\n", "[Hugging Face]", r.ModelID)
+			fmt.Printf("               %s DLs · %s ★  (auto-seeds P2P on pull)\n",
+				hf.FormatCount(r.Downloads), hf.FormatCount(r.Likes))
 		}
 	}
 	fmt.Printf("\nQuick start:\n  spore <model>         # pull (:auto), auto-seed to P2P & chat\n  spore serve <model>   # expose OpenAI API for Pi, Cursor, Open WebUI\n")

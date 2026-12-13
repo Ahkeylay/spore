@@ -26,10 +26,10 @@ type SearchResult struct {
 // without hardcoding any specific publisher or quantizer.
 func SearchGGUF(ctx context.Context, query, token string, limit int) ([]SearchResult, error) {
 	if limit <= 0 {
-		limit = 10
+		limit = 20
 	}
-	if limit > 30 {
-		limit = 30
+	if limit > 60 {
+		limit = 60
 	}
 	client := &http.Client{Timeout: 12 * time.Second}
 

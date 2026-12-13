@@ -41,6 +41,55 @@ func Frame(i int) string {
 	return SporeFrames[i%len(SporeFrames)]
 }
 
+// ProgressBar renders a bioluminescent 0->100% progress bar with an emerald
+// fill, cyan leading glow, and dim slate remaining track.
+func ProgressBar(pct float64, width int) string {
+	if width <= 0 {
+		width = 20
+	}
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	filled := int(pct / 100.0 * float64(width))
+	if filled > width {
+		filled = width
+	}
+	var b []byte
+	b = append(b, Border...)
+	b = append(b, '[')
+	b = append(b, Reset...)
+	if filled > 0 {
+		if filled < width {
+			b = append(b, Mint...)
+			for i := 0; i < filled-1; i++ {
+				b = append(b, "█"...)
+			}
+			b = append(b, Glow...)
+			b = append(b, "▓"...)
+		} else {
+			b = append(b, Mint...)
+			for i := 0; i < width; i++ {
+				b = append(b, "█"...)
+			}
+		}
+		b = append(b, Reset...)
+	}
+	if filled < width {
+		b = append(b, Border...)
+		for i := filled; i < width; i++ {
+			b = append(b, "░"...)
+		}
+		b = append(b, Reset...)
+	}
+	b = append(b, Border...)
+	b = append(b, ']')
+	b = append(b, Reset...)
+	return string(b)
+}
+
 // Spinner renders an animated drifting-spores status line on stderr until Stop.
 type Spinner struct {
 	mu      sync.Mutex

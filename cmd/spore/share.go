@@ -377,7 +377,7 @@ func cmdShare(args []string) error {
 	fmt.Println()
 	fmt.Fprintf(os.Stderr, "[spore] seeding on %s:%d (Ctrl+C to stop)...\n", lanIP, actualBTPort)
 
-	sess := swarm.LogSeedingLoop(ctx, t)
+	sess := swarm.AnimateSeedingLoop(ctx, t)
 	printAndRecordSession(sess, 0)
 	return nil
 }

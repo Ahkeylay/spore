@@ -585,7 +585,7 @@ func cmdPull(args []string) error {
 
 	if *seed {
 		fmt.Fprintln(os.Stderr, "[spore] seeding active (Ctrl+C to stop)...")
-		sess := swarm.LogSeedingLoop(ctx, pulled.Torrent)
+		sess := swarm.AnimateSeedingLoop(ctx, pulled.Torrent)
 		printAndRecordSession(sess, 1)
 	} else {
 		printAndRecordSession(swarm.SnapshotStats([]*torrent.Torrent{pulled.Torrent}), 1)
@@ -1115,7 +1115,7 @@ func cmdSeed(args []string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "[spore] seeding %s (cap: %d KB/s, Ctrl+C to stop)...\n", t.Name(), *maxUp)
-	sess := swarm.LogSeedingLoop(ctx, t)
+	sess := swarm.AnimateSeedingLoop(ctx, t)
 	printAndRecordSession(sess, 0)
 	return nil
 }

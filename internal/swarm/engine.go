@@ -661,11 +661,13 @@ func SnapshotStats(torrents []*torrent.Torrent) SessionStats {
 	return s
 }
 
+// LogSeedingLoop silently tracks background seeding statistics until ctx is
+// done (used during `spore chat`, `spore serve`, and `spore run` so background
+// seeding never corrupts interactive terminal output).
 func LogSeedingLoop(ctx context.Context, t *torrent.Torrent) SessionStats {
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
-	var lastUp int64
 	var peakPeers int
 	for {
 		select {
@@ -677,34 +679,77 @@ func LogSeedingLoop(ctx context.Context, t *torrent.Torrent) SessionStats {
 				PeakPeers:       peakPeers,
 			}
 		case <-ticker.C:
-			st := t.Stats()
-			upTotal := st.BytesWrittenData.Int64()
-			upRate := float64(upTotal-lastUp) / 15.0 / (1024 * 1024)
-			if upRate < 0 {
-				upRate = 0
-			}
-			lastUp = upTotal
-			peers := len(t.PeerConns())
-			if peers > peakPeers {
+			if peers := len(t.PeerConns()); peers > peakPeers {
 				peakPeers = peers
 			}
-			fmt.Fprintf(os.Stderr, "[spore] seeding | up: %.2f MB/s | uploaded: %s | peers: %d\n",
-				upRate, formatBytes(upTotal), peers)
 		}
 	}
 }
 
-// LogAggregateSeeding reports combined upload rate, total uploaded bytes and
-// peer count across a set of torrents every 15 seconds until ctx is done.
-func LogAggregateSeeding(ctx context.Context, torrents []*torrent.Torrent) SessionStats {
-	ticker := time.NewTicker(15 * time.Second)
+// AnimateSeedingLoop renders a live bioluminescent drifting-spores status bar
+// on stderr while foreground seeding (`spore share`, `spore seed`, `spore pull --seed`).
+func AnimateSeedingLoop(ctx context.Context, t *torrent.Torrent) SessionStats {
+	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
 	var lastUp int64
 	var peakPeers int
+	var upRate float64
+	lastRateAt := time.Now()
+	tick := 0
+
 	for {
 		select {
 		case <-ctx.Done():
+			fmt.Fprintln(os.Stderr)
+			st := t.Stats()
+			return SessionStats{
+				UploadedBytes:   st.BytesWrittenData.Int64(),
+				DownloadedBytes: st.BytesReadUsefulData.Int64(),
+				PeakPeers:       peakPeers,
+			}
+		case <-ticker.C:
+			st := t.Stats()
+			upTotal := st.BytesWrittenData.Int64()
+			if dt := time.Since(lastRateAt).Seconds(); dt >= 1.0 {
+				r := float64(upTotal-lastUp) / dt / (1024 * 1024)
+				if r < 0 {
+					r = 0
+				}
+				upRate = r
+				lastUp = upTotal
+				lastRateAt = time.Now()
+			}
+			peers := len(t.PeerConns())
+			if peers > peakPeers {
+				peakPeers = peers
+			}
+			fmt.Fprintf(os.Stderr, "\r\033[2K  %s %sseeding%s · %s↑ %.2f MB/s%s · uploaded %s%s%s · %speers: %d%s",
+				ui.Frame(tick), ui.Bold+ui.Mint, ui.Reset,
+				ui.Glow, upRate, ui.Reset,
+				ui.Cream, formatBytes(upTotal), ui.Reset,
+				ui.Muted, peers, ui.Reset)
+			tick++
+		}
+	}
+}
+
+// LogAggregateSeeding renders a live drifting-spores aggregate seeding bar
+// across multiple torrents (`spore seed-cache`) until ctx is done.
+func LogAggregateSeeding(ctx context.Context, torrents []*torrent.Torrent) SessionStats {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+
+	var lastUp int64
+	var peakPeers int
+	var upRate float64
+	lastRateAt := time.Now()
+	tick := 0
+
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Fprintln(os.Stderr)
 			snap := SnapshotStats(torrents)
 			if peakPeers > snap.PeakPeers {
 				snap.PeakPeers = peakPeers
@@ -718,16 +763,24 @@ func LogAggregateSeeding(ctx context.Context, torrents []*torrent.Torrent) Sessi
 				up += st.BytesWrittenData.Int64()
 				peers += len(t.PeerConns())
 			}
-			upRate := float64(up-lastUp) / 15.0 / (1024 * 1024)
-			if upRate < 0 {
-				upRate = 0
+			if dt := time.Since(lastRateAt).Seconds(); dt >= 1.0 {
+				r := float64(up-lastUp) / dt / (1024 * 1024)
+				if r < 0 {
+					r = 0
+				}
+				upRate = r
+				lastUp = up
+				lastRateAt = time.Now()
 			}
-			lastUp = up
 			if peers > peakPeers {
 				peakPeers = peers
 			}
-			fmt.Fprintf(os.Stderr, "[spore] seed-cache aggregate | up: %.2f MB/s | uploaded: %s | peers: %d | torrents: %d\n",
-				upRate, formatBytes(up), peers, len(torrents))
+			fmt.Fprintf(os.Stderr, "\r\033[2K  %s %sseeding %d swarm(s)%s · %s↑ %.2f MB/s%s · uploaded %s%s%s · %speers: %d%s",
+				ui.Frame(tick), ui.Bold+ui.Mint, len(torrents), ui.Reset,
+				ui.Glow, upRate, ui.Reset,
+				ui.Cream, formatBytes(up), ui.Reset,
+				ui.Muted, peers, ui.Reset)
+			tick++
 		}
 	}
 }
@@ -757,11 +810,13 @@ func waitSelectedFiles(ctx context.Context, t *torrent.Torrent, files []*torrent
 		return nil
 	}
 
-	ticker := time.NewTicker(500 * time.Millisecond)
+	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 
 	var prevDone int64
 	var prevUp int64
+	var downMBs float64
+	var upMBs float64
 	prevTime := time.Now()
 	tick := 0
 
@@ -771,44 +826,42 @@ func waitSelectedFiles(ctx context.Context, t *torrent.Torrent, files []*torrent
 			done += f.BytesCompleted()
 		}
 
-		now := time.Now()
-		dt := now.Sub(prevTime).Seconds()
-		if dt <= 0 {
-			dt = 0.5
-		}
-
 		st := t.Stats()
 		upBytes := st.BytesWrittenData.Int64()
-		downMBs := float64(done-prevDone) / dt / (1024 * 1024)
-		if downMBs < 0 {
-			downMBs = 0
-		}
-		upMBs := float64(upBytes-prevUp) / dt / (1024 * 1024)
-		if upMBs < 0 {
-			upMBs = 0
+		if dt := time.Since(prevTime).Seconds(); dt >= 0.6 {
+			d := float64(done-prevDone) / dt / (1024 * 1024)
+			if d < 0 {
+				d = 0
+			}
+			u := float64(upBytes-prevUp) / dt / (1024 * 1024)
+			if u < 0 {
+				u = 0
+			}
+			downMBs = d
+			upMBs = u
+			prevDone = done
+			prevUp = upBytes
+			prevTime = time.Now()
 		}
 		pct := 100.0 * float64(done) / float64(total)
 		if pct > 100 {
 			pct = 100
 		}
 
-		fmt.Fprintf(os.Stderr, "\r  %s %s%5.1f%%%s (%s / %s) | down %5.2f MB/s | up %5.2f MB/s | peers: %d   ",
-			ui.Frame(tick), ui.Bold+ui.Mint, pct, ui.Reset,
-			formatBytes(done),
-			formatBytes(total),
-			downMBs, upMBs, len(t.PeerConns()),
+		fmt.Fprintf(os.Stderr, "\r\033[2K  %s %s %s%5.1f%%%s (%s / %s) · %s↓ %.2f%s · %s↑ %.2f MB/s%s · %d peer(s)",
+			ui.Frame(tick), ui.ProgressBar(pct, 20), ui.Bold+ui.Mint, pct, ui.Reset,
+			formatBytes(done), formatBytes(total),
+			ui.Glow, downMBs, ui.Reset,
+			ui.Mint, upMBs, ui.Reset,
+			len(t.PeerConns()),
 		)
 		tick++
 
 		if done >= total {
-			fmt.Fprintf(os.Stderr, "\r  %s%s*%s  %sdownload complete & BitTorrent pieces verified.%s                                \n",
-				ui.Bold, ui.Mint, ui.Reset, ui.Cream, ui.Reset)
+			fmt.Fprintf(os.Stderr, "\r\033[2K  %s%s*%s  %s %s100.0%%%s  %sdownload complete & BitTorrent pieces verified.%s\n",
+				ui.Bold, ui.Mint, ui.Reset, ui.ProgressBar(100, 20), ui.Bold+ui.Mint, ui.Reset, ui.Cream, ui.Reset)
 			return nil
 		}
-
-		prevDone = done
-		prevUp = upBytes
-		prevTime = now
 
 		select {
 		case <-ctx.Done():

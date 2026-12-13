@@ -74,7 +74,7 @@ func renderSporeHero(prof hw.Profile, modelCount int, totalDisk int64, lt stats.
 	m6 := fmt.Sprintf(" %s·%s   %s▀█████▀%s   %s·%s ", colGlow, ansiReset, colCream, ansiReset, colLav, ansiReset)
 	m7 := fmt.Sprintf("  %s*%s   %s▀   ▀%s   %s*%s  ", colMint, ansiReset, colMuted, ansiReset, colAmber, ansiReset)
 
-	titleTail := "·  decentralized open-weight layer"
+	titleTail := "·  signed P2P mesh for open AI"
 	titlePlainLen := utf8.RuneCountInString("SPORE  " + version + "  " + titleTail)
 	titlePad := ""
 	if titlePlainLen < 50 {
@@ -260,7 +260,7 @@ func tuiUnifiedSearch(reader *bufio.Reader, prof hw.Profile, initialQuery string
 
 	// 2. Live Hugging Face GGUF traction search (meritocratic: sorted by trending / downloads + likes)
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	hfResults, hfErr := hf.SearchGGUF(sctx, query, os.Getenv("HF_TOKEN"), 10)
+	hfResults, hfErr := hf.SearchGGUF(sctx, query, os.Getenv("HF_TOKEN"), 50)
 	cancel()
 	if hfErr == nil {
 		for _, r := range hfResults {
@@ -271,7 +271,7 @@ func tuiUnifiedSearch(reader *bufio.Reader, prof hw.Profile, initialQuery string
 			candidates = append(candidates, searchCandidate{
 				Target: r.RepoID,
 				Source: "HF",
-				Detail: fmt.Sprintf("%s DLs · %s ★  (auto-seeds P2P)", hf.FormatCount(r.Downloads), hf.FormatCount(r.Likes)),
+				Detail: fmt.Sprintf("%s DLs · %s ★  · auto-seeds P2P on pull", hf.FormatCount(r.Downloads), hf.FormatCount(r.Likes)),
 			})
 		}
 	}
@@ -290,31 +290,70 @@ func tuiUnifiedSearch(reader *bufio.Reader, prof hw.Profile, initialQuery string
 		sp.StopSuccess(fmt.Sprintf("found %d model(s) across P2P + Hugging Face", len(candidates)))
 	}
 
-	fmt.Println()
-	for i, c := range candidates {
-		badge := colMint + "[P2P]" + ansiReset
-		if c.Source != "P2P" {
-			badge = colGlow + "[HF] " + ansiReset
-		}
-		fmt.Printf("    %s[%2d]%s %s %s%s%s  %s%s%s\n",
-			colMint, i+1, ansiReset, badge,
-			colCream, fitWidth(c.Target, 38), ansiReset,
-			colMuted, c.Detail, ansiReset)
-	}
-	fmt.Println()
+	const pageSize = 10
+	page := 0
+	totalPages := (len(candidates) + pageSize - 1) / pageSize
 
-	pick := strings.TrimSpace(promptLine(reader, "  Select # or type org/repo (Enter to go back): "))
-	if pick == "" {
-		return nil
+	for {
+		start := page * pageSize
+		end := start + pageSize
+		if end > len(candidates) {
+			end = len(candidates)
+		}
+
+		fmt.Printf("\n  %sShowing %d–%d of %d  (Page %d/%d)%s\n\n", colMuted, start+1, end, len(candidates), page+1, totalPages, ansiReset)
+		for i := start; i < end; i++ {
+			c := candidates[i]
+			badge := colMint + "[P2P]" + ansiReset
+			if c.Source != "P2P" {
+				badge = colGlow + "[HF] " + ansiReset
+			}
+			// Show the FULL uncut model name on line 1 and details cleanly indented below.
+			fmt.Printf("    %s[%2d]%s %s %s%s%s\n",
+				colMint, i+1, ansiReset, badge, ansiBold+colCream, c.Target, ansiReset)
+			fmt.Printf("               %s%s%s\n", colMuted, c.Detail, ansiReset)
+		}
+
+		var nav []string
+		if page+1 < totalPages {
+			nav = append(nav, colGlow+"[n]"+ansiReset+" Next page")
+		}
+		if page > 0 {
+			nav = append(nav, colGlow+"[p]"+ansiReset+" Prev page")
+		}
+		nav = append(nav, colMint+"[#]"+ansiReset+" Select", colMuted+"[Enter]"+ansiReset+" Back")
+		fmt.Printf("\n    %s\n\n", strings.Join(nav, "   "))
+
+		pick := strings.TrimSpace(promptLine(reader, "  Select #, [n]ext, [p]rev, or org/repo: "))
+		if pick == "" {
+			return nil
+		}
+		low := strings.ToLower(pick)
+		if low == "n" || low == "next" || low == "m" || low == "more" || low == "+" {
+			if page+1 < totalPages {
+				page++
+			} else {
+				fmt.Printf("  %sAlready on the last page.%s\n", colMuted, ansiReset)
+			}
+			continue
+		}
+		if low == "p" || low == "prev" || low == "previous" || low == "-" {
+			if page > 0 {
+				page--
+			} else {
+				fmt.Printf("  %sAlready on page 1.%s\n", colMuted, ansiReset)
+			}
+			continue
+		}
+		if n, err := strconv.Atoi(pick); err == nil && n >= 1 && n <= len(candidates) {
+			chosen := candidates[n-1]
+			return tuiTargetActionMenu(reader, prof, chosen.Target, chosen.Source)
+		}
+		if strings.Contains(pick, "/") {
+			return tuiTargetActionMenu(reader, prof, pick, "HF")
+		}
+		fmt.Printf("  %sEnter a number (1-%d), 'n' for next page, 'p' for prev, or org/repo.%s\n", colAmber, len(candidates), ansiReset)
 	}
-	if n, err := strconv.Atoi(pick); err == nil && n >= 1 && n <= len(candidates) {
-		chosen := candidates[n-1]
-		return tuiTargetActionMenu(reader, prof, chosen.Target, chosen.Source)
-	}
-	if strings.Contains(pick, "/") {
-		return tuiTargetActionMenu(reader, prof, pick, "HF")
-	}
-	return fmt.Errorf("invalid selection %q", pick)
 }
 
 func tuiTargetActionMenu(reader *bufio.Reader, prof hw.Profile, target, sourceLabel string) error {
@@ -379,7 +418,7 @@ func tuiLocalModels(reader *bufio.Reader, prof hw.Profile, models []discoveredGG
 			colMint, i+1, ansiReset,
 			colGlow, fitWidth(m.Quant, 10), ansiReset,
 			formatHumanBytes(m.Size),
-			colCream, fitWidth(m.Name, 34), ansiReset,
+			colCream, m.Name, ansiReset,
 			colMuted, m.Source, ansiReset, tag)
 	}
 	fmt.Println()
@@ -498,7 +537,7 @@ func tuiPickAndShare(reader *bufio.Reader, models []discoveredGGUF, globalMode, 
 			colMint, i+1, ansiReset,
 			colGlow, fitWidth(m.Quant, 10), ansiReset,
 			formatHumanBytes(m.Size),
-			colCream, fitWidth(m.Name, 34), ansiReset,
+			colCream, m.Name, ansiReset,
 			colMuted, m.Source, ansiReset)
 	}
 	if len(models) > limit {

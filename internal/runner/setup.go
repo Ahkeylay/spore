@@ -415,10 +415,10 @@ func downloadAsset(ctx context.Context, url, dst, label string, totalSize int64)
 				if totalSize > 0 {
 					pct := 100.0 * float64(written) / float64(totalSize)
 					totMB := float64(totalSize) / (1024 * 1024)
-					fmt.Fprintf(os.Stderr, "\r  %s %sdownloading %s%s · %.0f%% (%.1f / %.1f MB)   ",
-						ui.Frame(tick), ui.Cream, label, ui.Reset, pct, mb, totMB)
+					fmt.Fprintf(os.Stderr, "\r\033[2K  %s %s %s%5.1f%%%s (%.1f / %.1f MB) · %s",
+						ui.Frame(tick), ui.ProgressBar(pct, 20), ui.Bold+ui.Mint, pct, ui.Reset, mb, totMB, label)
 				} else {
-					fmt.Fprintf(os.Stderr, "\r  %s %sdownloading %s%s · %.1f MB   ",
+					fmt.Fprintf(os.Stderr, "\r\033[2K  %s %sdownloading %s%s · %.1f MB",
 						ui.Frame(tick), ui.Cream, label, ui.Reset, mb)
 				}
 				tick++
@@ -433,8 +433,8 @@ func downloadAsset(ctx context.Context, url, dst, label string, totalSize int64)
 			return rerr
 		}
 	}
-	fmt.Fprintf(os.Stderr, "\r  %s%s*%s  %sdownloaded %s (%.1f MB)%s                       \n",
-		ui.Bold, ui.Mint, ui.Reset, ui.Cream, label, float64(written)/(1024*1024), ui.Reset)
+	fmt.Fprintf(os.Stderr, "\r\033[2K  %s%s*%s  %s %s100.0%%%s  %sdownloaded %s (%.1f MB)%s\n",
+		ui.Bold, ui.Mint, ui.Reset, ui.ProgressBar(100, 20), ui.Bold+ui.Mint, ui.Reset, ui.Cream, label, float64(written)/(1024*1024), ui.Reset)
 	return nil
 }
 

@@ -398,9 +398,10 @@ func downloadResumable(ctx context.Context, rawURL, dst string, expectedSize int
 				if expectedSize > 0 {
 					pct = 100.0 * float64(done) / float64(expectedSize)
 				}
-				fmt.Fprintf(os.Stderr, "\r  %s %s%5.1f%%%s %s (%.2f / %.2f GB) | %.2f MB/s   ",
-					ui.Frame(tick), ui.Bold+ui.Mint, pct, ui.Reset, fileName,
-					float64(done)/(1024*1024*1024), float64(expectedSize)/(1024*1024*1024), mbps)
+				fmt.Fprintf(os.Stderr, "\r\033[2K  %s %s %s%5.1f%%%s (%.2f / %.2f GB) · %s↓ %.2f MB/s%s · %s",
+					ui.Frame(tick), ui.ProgressBar(pct, 20), ui.Bold+ui.Mint, pct, ui.Reset,
+					float64(done)/(1024*1024*1024), float64(expectedSize)/(1024*1024*1024),
+					ui.Glow, mbps, ui.Reset, fileName)
 				tick++
 				lastLog = now
 				prevWritten = written
@@ -419,8 +420,8 @@ func downloadResumable(ctx context.Context, rawURL, dst string, expectedSize int
 	if err := f.Close(); err != nil {
 		return written, err
 	}
-	fmt.Fprintf(os.Stderr, "\r  %s%s*%s  %sdownloaded %s%s                                                      \n",
-		ui.Bold, ui.Mint, ui.Reset, ui.Cream, fileName, ui.Reset)
+	fmt.Fprintf(os.Stderr, "\r\033[2K  %s%s*%s  %s %s100.0%%%s  %sdownloaded %s%s\n",
+		ui.Bold, ui.Mint, ui.Reset, ui.ProgressBar(100, 20), ui.Bold+ui.Mint, ui.Reset, ui.Cream, fileName, ui.Reset)
 	if err := os.Rename(partPath, dst); err != nil {
 		return written, err
 	}
