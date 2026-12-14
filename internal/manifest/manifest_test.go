@@ -80,3 +80,46 @@ func TestIsReleaseDocAndBuildQuantSummaries(t *testing.T) {
 		t.Fatalf("unexpected mmprojs: %+v", mmprojs)
 	}
 }
+
+func TestAttestations_SignVerifyAndRejectTamper(t *testing.T) {
+	dir := t.TempDir()
+	pubKeyPath := filepath.Join(dir, "publisher.pem")
+	audKeyPath := filepath.Join(dir, "auditor.pem")
+	if _, err := GenerateKeypair(pubKeyPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GenerateKeypair(audKeyPath); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := Sign(Payload{
+		ModelID:     "org/demo",
+		InfoHashV1:  "0123456789abcdef0123456789abcdef01234567",
+		InfoHashV2:  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		PieceLength: 1 << 20,
+		Magnet:      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+	}, pubKeyPath, "org")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	att, err := AddAttestation(m, audKeyPath, "community-sec", "GGUF safety scan clean; weights verified")
+	if err != nil {
+		t.Fatalf("AddAttestation: %v", err)
+	}
+	if att.Auditor != "community-sec" || att.Signature == "" {
+		t.Fatalf("unexpected attestation: %+v", att)
+	}
+
+	valid, invalid := VerifyAttestations(m)
+	if len(valid) != 1 || invalid != 0 {
+		t.Fatalf("want 1 valid / 0 invalid, got %d valid / %d invalid", len(valid), invalid)
+	}
+
+	// Tampering with statement must invalidate the attestation.
+	m.Attestations[0].Statement = "forged statement"
+	valid, invalid = VerifyAttestations(m)
+	if len(valid) != 0 || invalid != 1 {
+		t.Fatalf("expected tampered attestation to fail verification, got %d valid / %d invalid", len(valid), invalid)
+	}
+}

@@ -91,6 +91,14 @@ func main() {
 		err = cmdMint(args)
 	case "verify":
 		err = cmdVerify(args)
+	case "scan":
+		err = cmdScan(args)
+	case "attest":
+		err = cmdAttest(args)
+	case "pin", "pins":
+		err = cmdPin(args)
+	case "dht-index":
+		err = cmdDHTIndex(args)
 	case "pull":
 		err = cmdPull(args)
 	case "info":
@@ -172,6 +180,10 @@ Usage:
   spore config     [show | upload-cap <MB/s> | save-dir <lmstudio|path> | thinking | backend]
   spore setup      [--check] [--force] [--backend auto|cuda|vulkan|cpu]
   spore mint       --model-id org/model --key pub.pem [--from-hf org/repo] <path>
+  spore scan       [--json] <file.gguf | dir>            # 5ms GGUF safety & Jinja chat_template audit
+  spore attest     --auditor <name> [--dir ./models] <manifest.json>  # add Ed25519 co-signature
+  spore pin        [--list | --rm <slug> | --export <usb-dir>] <target>  # takedown-proof archive
+  spore dht-index  <publish --pointer <url|cid> | resolve --pubkey <b64>>  # zero-server BEP-44 DHT catalog
   spore swarm      <init | join | list | show>           # private team swarms with Ed25519 invites
   spore relay      [--listen :8443] [--public-url URL]   # self-hosted strict-NAT remote share relay
   spore ls | rm | seed | verify | keygen | keyring | stats | version
@@ -406,6 +418,12 @@ func cmdVerify(args []string) error {
 		return err
 	}
 	fmt.Printf("[OK] Ed25519 signature valid for %s (pubkey=%s)\n", m.Payload.ModelID, m.PubKeyEd25519)
+	if validAtts, invalidAtts := manifest.VerifyAttestations(m); len(validAtts) > 0 || invalidAtts > 0 {
+		fmt.Printf("[OK] Community attestations: %d verified (%d invalid)\n", len(validAtts), invalidAtts)
+		for _, a := range validAtts {
+			fmt.Printf("     - %s (%.12s...): %s\n", a.Auditor, a.PubKeyEd25519, a.Statement)
+		}
+	}
 	if err := checkTOFU(m, *trusted != "", *allowKeyChange); err != nil {
 		return err
 	}
@@ -425,6 +443,14 @@ func cmdVerify(args []string) error {
 				return fmt.Errorf("SHA-256 MISMATCH on %s: got %s, want %s", f.Path, got, f.SHA256)
 			}
 			fmt.Printf("[OK] SHA-256 verified: %s\n", f.Path)
+			if strings.HasSuffix(strings.ToLower(f.Path), ".gguf") {
+				if rep, serr := gguf.InspectSafety(diskPath); serr == nil {
+					fmt.Printf("[OK] GGUF safety: %s -> %s\n", f.Path, rep.Summary())
+					if !rep.Clean() {
+						return fmt.Errorf("GGUF safety scan ALERT on %s: %s", f.Path, rep.Summary())
+					}
+				}
+			}
 			checked++
 		}
 		if checked == 0 {
@@ -659,7 +685,7 @@ func cmdInfo(args []string) error {
 		if err := checkTOFU(m, *trusted != "", *allowKeyChange); err != nil {
 			return err
 		}
-		printReleaseCard(m.Payload.ModelID, m.Publisher, m.Payload.CreatedAt, res.Source, m.PubKeyEd25519, m.Payload.InfoHashV2, m.Payload.InfoHashV1, m.Payload.Quants, m.Payload.Files)
+		printReleaseCard(m.Payload.ModelID, m.Publisher, m.Payload.CreatedAt, res.Source, m.PubKeyEd25519, m.Payload.InfoHashV2, m.Payload.InfoHashV1, m.Payload.Quants, m.Payload.Files, m.Attestations)
 	}
 
 	if *showReadme {
@@ -683,7 +709,7 @@ func printHFInfo(repoID, token string, showReadme bool) error {
 		return err
 	}
 	recs, quants, _ := hf.BuildFileRecords(files)
-	printReleaseCard(repoID, "", "", "huggingface (HTTP fallback)", "(unsigned — HF LFS SHA-256 verified)", "", "", quants, recs)
+	printReleaseCard(repoID, "", "", "huggingface (HTTP fallback)", "(unsigned — HF LFS SHA-256 verified)", "", "", quants, recs, nil)
 	if showReadme {
 		txt, err := hf.FetchReadme(ctx, repoID, files, token)
 		if err != nil {
@@ -694,7 +720,7 @@ func printHFInfo(repoID, token string, showReadme bool) error {
 	return nil
 }
 
-func printReleaseCard(modelID, publisher, createdAt, source, pubkey, hashV2, hashV1 string, quants []manifest.QuantSummary, files []manifest.FileRecord) {
+func printReleaseCard(modelID, publisher, createdAt, source, pubkey, hashV2, hashV1 string, quants []manifest.QuantSummary, files []manifest.FileRecord, attestations []manifest.Attestation) {
 	prof := hw.Detect()
 	bestQ, hasBest := hw.RecommendQuant(quants, prof.EffectiveBudgetGB)
 
@@ -710,6 +736,13 @@ func printReleaseCard(modelID, publisher, createdAt, source, pubkey, hashV2, has
 	fmt.Printf(" Hardware : %s\n", prof.Summary)
 	if pubkey != "" {
 		fmt.Printf(" Pubkey   : %s\n", pubkey)
+	}
+	if len(attestations) > 0 {
+		var names []string
+		for _, a := range attestations {
+			names = append(names, a.Auditor)
+		}
+		fmt.Printf(" Co-Signs : %d community attestation(s) [%s]\n", len(attestations), strings.Join(names, ", "))
 	}
 	if hashV2 != "" {
 		fmt.Printf(" Hash v2  : %s\n", hashV2)
@@ -1655,6 +1688,15 @@ func verifyPulledHashes(m *manifest.SignedManifest, localFiles map[string]string
 			return fmt.Errorf("SHA-256 MISMATCH on %s: got %s, want %s", rel, got, want)
 		}
 		sp.StopSuccess("SHA-256 verified: " + path.Base(rel))
+		if strings.HasSuffix(strings.ToLower(rel), ".gguf") {
+			if rep, serr := gguf.InspectSafety(diskPath); serr == nil {
+				if rep.Clean() {
+					fmt.Fprintf(os.Stderr, "  %s*%s  GGUF safety scan: %s\n", colMint, ansiReset, rep.Summary())
+				} else {
+					fmt.Fprintf(os.Stderr, "  %s!  WARNING: GGUF safety scan %s (%s)%s\n", colCoral, rep.Summary(), path.Base(rel), ansiReset)
+				}
+			}
+		}
 		verified++
 	}
 	return nil

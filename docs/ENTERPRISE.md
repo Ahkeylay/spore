@@ -1,6 +1,12 @@
 # Spore Pricing & Self-Serve Tiers
 
-Spore's core P2P distribution CLI, BitTorrent v2 engine, Ed25519 verification, LAN/Global sharing, and LM Studio / Ollama / OpenAI bridges are **100% free and open source (MIT)** — forever.
+Spore's core P2P distribution CLI, BitTorrent v2 engine, Ed25519 verification, GGUF safety scanner, LAN/Global sharing, and LM Studio / Ollama / OpenAI bridges are **100% free and open source (MIT)** — forever.
+
+## Neutral Protocol Architecture (Not a Model Host)
+- **Spore is neutral open-source peer-to-peer protocol tooling** (like `git`, `curl`, `rsync`, or `BitTorrent`).
+- **Zero hosted consumer weights:** `spore-index` contains only 2 KB JSON metadata pointers and Ed25519 signatures — never model binaries. Users can point `--index` at any multi-mirror list (Codeberg, IPFS, self-hosted HTTP, USB) or resolve catalogs directly over the BitTorrent DHT (`BEP-44`).
+- **Publisher accountability without downloader surveillance:** Publishers and community auditors sign manifests & attestations with Ed25519 keys, while downloaders remain completely anonymous with zero accounts and zero KYC.
+- **Commercial tiers fund neutral enterprise fleet tooling & private infrastructure** so teams can sync *their own* models securely without cloud egress bills.
 
 When teams, fine-tuners, or AI labs outgrow DIY home bandwidth and want zero-maintenance infrastructure, every paid tier is **self-serve, transparent, and instant** (no mandatory sales calls).
 

@@ -308,6 +308,15 @@ func PullSelected(
 			}
 			sp.StopSuccess("SHA-256 verified: " + path.Base(rel))
 		}
+		if strings.HasSuffix(strings.ToLower(rel), ".gguf") {
+			if rep, serr := gguf.InspectSafety(dst); serr == nil {
+				if rep.Clean() {
+					fmt.Fprintf(os.Stderr, "  %s*%s  GGUF safety scan: %s\n", ui.Mint, ui.Reset, rep.Summary())
+				} else {
+					fmt.Fprintf(os.Stderr, "  %s!  WARNING: GGUF safety scan %s (%s)%s\n", ui.Coral, rep.Summary(), path.Base(rel), ui.Reset)
+				}
+			}
+		}
 
 		localFiles[rel] = dst
 		if rf.SHA256 != "" {

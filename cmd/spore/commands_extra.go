@@ -507,6 +507,7 @@ func discoverAutoCacheDirs() []string {
 		filepath.Join(home, ".lmstudio", "models"),
 		filepath.Join(home, ".cache", "lm-studio", "models"),
 		filepath.Join(home, ".cache", "spore"),
+		filepath.Join(home, ".spore", "pins"),
 		filepath.Join(home, ".cache", "huggingface", "hub"),
 	}
 	if runtime.GOOS == "darwin" {

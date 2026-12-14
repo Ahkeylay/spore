@@ -78,11 +78,23 @@ type Payload struct {
 	MMProjFiles []string       `json:"mmproj_files,omitempty"`
 }
 
+// Attestation is an independent third-party Ed25519 co-signature over a
+// manifest's canonical payload (e.g. a security auditor or community verifier
+// attesting that weights match upstream safetensors and passed GGUF safety scans).
+type Attestation struct {
+	Auditor       string `json:"auditor"`
+	Statement     string `json:"statement"`
+	CreatedAt     string `json:"created_at"`
+	PubKeyEd25519 string `json:"pubkey_ed25519"`
+	Signature     string `json:"signature"`
+}
+
 type SignedManifest struct {
-	Payload       Payload `json:"payload"`
-	Publisher     string  `json:"publisher,omitempty"`
-	PubKeyEd25519 string  `json:"pubkey_ed25519"`
-	Signature     string  `json:"signature"`
+	Payload       Payload       `json:"payload"`
+	Publisher     string        `json:"publisher,omitempty"`
+	PubKeyEd25519 string        `json:"pubkey_ed25519"`
+	Signature     string        `json:"signature"`
+	Attestations  []Attestation `json:"attestations,omitempty"`
 }
 
 func GenerateKeypair(privOutPath string) (string, error) {
@@ -166,14 +178,8 @@ func canonicalJSON(p Payload) ([]byte, error) {
 	return json.Marshal(normalized)
 }
 
-func Sign(p Payload, privPEMPath string, publisher string) (*SignedManifest, error) {
-	if p.Schema == "" {
-		p.Schema = SchemaV1
-	}
-	if p.CreatedAt == "" {
-		p.CreatedAt = time.Now().UTC().Format(time.RFC3339)
-	}
-
+// LoadPrivateKey loads an Ed25519 PKCS#8 private key from a PEM file.
+func LoadPrivateKey(privPEMPath string) (ed25519.PrivateKey, error) {
 	pemBytes, err := os.ReadFile(privPEMPath)
 	if err != nil {
 		return nil, fmt.Errorf("read private key: %w", err)
@@ -190,6 +196,21 @@ func Sign(p Payload, privPEMPath string, publisher string) (*SignedManifest, err
 	if !ok {
 		return nil, errors.New("key is not Ed25519")
 	}
+	return priv, nil
+}
+
+func Sign(p Payload, privPEMPath string, publisher string) (*SignedManifest, error) {
+	if p.Schema == "" {
+		p.Schema = SchemaV1
+	}
+	if p.CreatedAt == "" {
+		p.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+
+	priv, err := LoadPrivateKey(privPEMPath)
+	if err != nil {
+		return nil, err
+	}
 
 	msg, err := canonicalJSON(p)
 	if err != nil {
@@ -204,6 +225,88 @@ func Sign(p Payload, privPEMPath string, publisher string) (*SignedManifest, err
 		PubKeyEd25519: base64.StdEncoding.EncodeToString(pub),
 		Signature:     base64.StdEncoding.EncodeToString(sig),
 	}, nil
+}
+
+func attestationSigningMessage(p Payload, auditor, statement, createdAt string) ([]byte, error) {
+	payloadBytes, err := canonicalJSON(p)
+	if err != nil {
+		return nil, err
+	}
+	envelope := map[string]any{
+		"kind":       "spore/attestation/v1",
+		"auditor":    auditor,
+		"statement":  statement,
+		"created_at": createdAt,
+		"payload":    json.RawMessage(payloadBytes),
+	}
+	return json.Marshal(envelope)
+}
+
+// AddAttestation cryptographically co-signs an already-verified SignedManifest
+// with an independent auditor's Ed25519 key and appends the attestation.
+func AddAttestation(m *SignedManifest, privPEMPath, auditor, statement string) (*Attestation, error) {
+	if err := Verify(m, ""); err != nil {
+		return nil, fmt.Errorf("refusing to attest invalid manifest: %w", err)
+	}
+	auditor = strings.TrimSpace(auditor)
+	statement = strings.TrimSpace(statement)
+	if auditor == "" {
+		return nil, errors.New("auditor name is required")
+	}
+	if statement == "" {
+		statement = "weights verified; GGUF safety scan clean"
+	}
+	priv, err := LoadPrivateKey(privPEMPath)
+	if err != nil {
+		return nil, err
+	}
+	createdAt := time.Now().UTC().Format(time.RFC3339)
+	msg, err := attestationSigningMessage(m.Payload, auditor, statement, createdAt)
+	if err != nil {
+		return nil, err
+	}
+	sig := ed25519.Sign(priv, msg)
+	pub := priv.Public().(ed25519.PublicKey)
+	att := Attestation{
+		Auditor:       auditor,
+		Statement:     statement,
+		CreatedAt:     createdAt,
+		PubKeyEd25519: base64.StdEncoding.EncodeToString(pub),
+		Signature:     base64.StdEncoding.EncodeToString(sig),
+	}
+	m.Attestations = append(m.Attestations, att)
+	return &att, nil
+}
+
+// VerifyAttestations checks every co-signature attached to m, returning the
+// verified attestations and the count of any invalid/tampered ones.
+func VerifyAttestations(m *SignedManifest) (valid []Attestation, invalidCount int) {
+	if m == nil {
+		return nil, 0
+	}
+	for _, att := range m.Attestations {
+		pubBytes, err := base64.StdEncoding.DecodeString(att.PubKeyEd25519)
+		if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+			invalidCount++
+			continue
+		}
+		sigBytes, err := base64.StdEncoding.DecodeString(att.Signature)
+		if err != nil || len(sigBytes) != ed25519.SignatureSize {
+			invalidCount++
+			continue
+		}
+		msg, err := attestationSigningMessage(m.Payload, att.Auditor, att.Statement, att.CreatedAt)
+		if err != nil {
+			invalidCount++
+			continue
+		}
+		if ed25519.Verify(ed25519.PublicKey(pubBytes), msg, sigBytes) {
+			valid = append(valid, att)
+		} else {
+			invalidCount++
+		}
+	}
+	return valid, invalidCount
 }
 
 func Verify(m *SignedManifest, pinnedPubKeyB64 string) error {
