@@ -27,7 +27,8 @@ type GlobalConfig struct {
 	// SaveDir is the default directory where Spore saves downloaded models.
 	// Empty defaults to ~/.cache/spore. Can be pointed directly at LM Studio's
 	// models directory (~/.lmstudio/models/spore) for seamless write-back.
-	SaveDir string `json:"save_dir,omitempty"`
+	SaveDir          string `json:"save_dir,omitempty"`
+	SaveDirConfirmed bool   `json:"save_dir_confirmed,omitempty"`
 	// IndexMirrors is an ordered multi-mirror fallback list of static manifest
 	// indexes (GitHub, Codeberg, IPFS gateway, self-hosted HTTP, or local dirs).
 	IndexMirrors []string `json:"index_mirrors,omitempty"`

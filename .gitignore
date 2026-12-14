@@ -5,6 +5,11 @@
 # Build artifacts
 *.exe
 *.exe~
+media/frames/
+media/hud/
+media/*.mp4
+media/*.blend*
+media/preview_*.png
 /spore
 /llama-p2p
 dist/

@@ -20,6 +20,7 @@ import (
 	"spore/internal/hw"
 	"spore/internal/manifest"
 	"spore/internal/ollama"
+	"spore/internal/resolver"
 	"spore/internal/stats"
 	"spore/internal/ui"
 )
@@ -357,32 +358,204 @@ func tuiUnifiedSearch(reader *bufio.Reader, prof hw.Profile, initialQuery string
 }
 
 func tuiTargetActionMenu(reader *bufio.Reader, prof hw.Profile, target, sourceLabel string) error {
-	targetWithQuant := appendAutoIfNoQuant(target)
-	fmt.Println()
-	if sourceLabel != "" {
-		fmt.Printf("  %sSelected:%s %s%s%s  %s(source: %s)%s\n\n", colMuted, ansiReset, ansiBold+colCream, target, ansiReset, colMuted, sourceLabel, ansiReset)
+	baseTarget, chosenQuant := gguf.ParseTarget(target)
+	if chosenQuant == "" {
+		chosenQuant = "auto"
 	}
-	renderMenuItem("1", "Pull & Chat (:auto)", "auto-picks best quant, seeds P2P & opens lean chat")
-	renderMenuItem("2", "Pull & Serve OpenAI API", "clean http://127.0.0.1:11435/v1 for Pi, Cursor, Open WebUI")
-	renderMenuItem("3", "Pull only (:auto)", "download, verify SHA-256 & save to "+config.LoadGlobal().EffectiveSaveDir())
-	renderMenuItem("4", "Inspect card + README", "quants, VRAM fit, ~tok/s, safe context & README.md")
-	fmt.Println()
-	act := promptLine(reader, "  Action [1]: ")
-	if act == "" {
-		act = "1"
+	isDirectURL := strings.HasPrefix(strings.ToLower(target), "http://") ||
+		strings.HasPrefix(strings.ToLower(target), "https://") ||
+		strings.HasPrefix(strings.ToLower(target), "magnet:")
+
+	for {
+		cfg := config.LoadGlobal()
+		effectiveTarget := target
+		if !isDirectURL {
+			effectiveTarget = baseTarget + ":" + chosenQuant
+		}
+
+		fmt.Println()
+		fmt.Printf("  %sSelected :%s %s%s%s", colMuted, ansiReset, ansiBold+colCream, baseTarget, ansiReset)
+		if sourceLabel != "" {
+			fmt.Printf("  %s(%s)%s", colMuted, sourceLabel, ansiReset)
+		}
+		fmt.Println()
+		if !isDirectURL {
+			qHint := "auto (best fit for " + prof.PrimaryVendor() + ")"
+			if chosenQuant != "auto" {
+				qHint = chosenQuant + " (custom selected)"
+			}
+			fmt.Printf("  %sQuant    :%s %s%s%s\n", colMuted, ansiReset, colGlow, qHint, ansiReset)
+		}
+		fmt.Printf("  %sSave Dir :%s %s%s%s\n\n", colMuted, ansiReset, colCream, cfg.EffectiveSaveDir(), ansiReset)
+
+		renderMenuItem("1", "Pull & Chat", "downloads ("+chosenQuant+"), verifies & opens lean chat")
+		renderMenuItem("2", "Pull & Serve OpenAI API", "clean http://127.0.0.1:11435/v1 for Pi, Cursor, Open WebUI")
+		renderMenuItem("3", "Pull only", "download, verify SHA-256 + GGUF safety scan")
+		renderMenuItem("4", "Inspect card + README", "quants, VRAM fit, ~tok/s, safe context & README.md")
+		if !isDirectURL {
+			renderMenuItem("q", "Choose Quantization", "pick Q8_0, Q6_K, Q4_K_M, BF16, etc. (currently "+chosenQuant+")")
+		}
+		renderMenuItem("d", "Change Save Folder", "switch between ~/.cache/spore, LM Studio, or custom dir")
+		fmt.Println()
+		act := strings.ToLower(promptLine(reader, "  Action [1]: "))
+		if act == "" {
+			act = "1"
+		}
+		switch act {
+		case "1":
+			if err := ensureFirstTimeSaveDir(reader); err != nil {
+				return err
+			}
+			return cmdChat([]string{effectiveTarget})
+		case "2":
+			if err := ensureFirstTimeSaveDir(reader); err != nil {
+				return err
+			}
+			return cmdServe([]string{effectiveTarget})
+		case "3":
+			if err := ensureFirstTimeSaveDir(reader); err != nil {
+				return err
+			}
+			return cmdPull([]string{effectiveTarget})
+		case "4":
+			return cmdInfo([]string{"--readme", baseTarget})
+		case "q":
+			if isDirectURL {
+				continue
+			}
+			picked, err := tuiPickQuant(reader, prof, baseTarget)
+			if err != nil {
+				fmt.Printf("  %serror: %v%s\n", colCoral, err, ansiReset)
+				continue
+			}
+			if picked != "" {
+				chosenQuant = picked
+			}
+		case "d":
+			if err := promptSaveDirSelection(reader); err != nil {
+				fmt.Printf("  %serror: %v%s\n", colCoral, err, ansiReset)
+			}
+		case "b", "back":
+			return nil
+		default:
+			return nil
+		}
 	}
-	switch act {
-	case "1":
-		return cmdChat([]string{targetWithQuant})
-	case "2":
-		return cmdServe([]string{targetWithQuant})
-	case "3":
-		return cmdPull([]string{targetWithQuant})
-	case "4":
-		return cmdInfo([]string{"--readme", target})
-	default:
+}
+
+// ensureFirstTimeSaveDir asks the user once before their very first download
+// where Spore should store models (Spore default, LM Studio bridge, or custom)
+// so they never have to hunt in Settings first.
+func ensureFirstTimeSaveDir(reader *bufio.Reader) error {
+	cfg := config.LoadGlobal()
+	if cfg.SaveDirConfirmed || cfg.SaveDir != "" {
 		return nil
 	}
+	fmt.Printf("\n  %s* First download — where should Spore save downloaded models?%s\n", ansiBold+colGlow, ansiReset)
+	return promptSaveDirSelection(reader)
+}
+
+func promptSaveDirSelection(reader *bufio.Reader) error {
+	cfg := config.LoadGlobal()
+	lmDir := config.DetectLMStudioModelsDir()
+	defDir := config.DefaultGlobal().EffectiveSaveDir()
+	fmt.Println()
+	renderMenuItem("1", "Spore default", defDir)
+	if lmDir != "" {
+		renderMenuItem("2", "LM Studio folder (detected)", filepath.Join(lmDir, "spore"))
+		renderMenuItem("3", "Custom folder path", "enter any directory (e.g. your llama.cpp models folder)")
+	} else {
+		renderMenuItem("2", "Custom folder path", "enter any directory (e.g. your llama.cpp models folder)")
+	}
+	fmt.Println()
+	pick := strings.TrimSpace(promptLine(reader, "  Save location [1]: "))
+	if pick == "" || pick == "1" {
+		cfg.SaveDir = ""
+		cfg.SaveDirConfirmed = true
+		if err := config.SaveGlobal(cfg); err != nil {
+			return err
+		}
+		fmt.Printf("  %s*%s  Saving models to %s (change anytime in Settings).\n\n", colMint, ansiReset, cfg.EffectiveSaveDir())
+		return nil
+	}
+	if lmDir != "" && pick == "2" {
+		return cmdConfig([]string{"save-dir", "lmstudio"})
+	}
+	custom := strings.Trim(promptLine(reader, "  Enter folder path: "), `"'`)
+	if custom == "" {
+		return nil
+	}
+	return cmdConfig([]string{"save-dir", custom})
+}
+
+// tuiPickQuant fetches all available quantizations for target (from verified P2P
+// manifest or Hugging Face repo) and lets power users choose exact quality
+// (Q8_0, Q6_K, BF16, etc.) with size, VRAM, ~tok/s, and safe CTX shown live.
+func tuiPickQuant(reader *bufio.Reader, prof hw.Profile, target string) (string, error) {
+	sp := ui.StartSpinner("fetching available quantizations for " + target + "...")
+	var quants []manifest.QuantSummary
+
+	if res, err := resolver.Resolve(target, resolver.Options{
+		IndexURL:    defaultIndexSpec(),
+		OpenFaceAPI: "https://openface.co",
+	}); err == nil && res.Manifest != nil && len(res.Manifest.Payload.Quants) > 0 {
+		quants = res.Manifest.Payload.Quants
+	} else if hfRepo, _ := hf.ParseTarget(target); hfRepo != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		files, hferr := hf.FetchRepoFiles(ctx, hfRepo, os.Getenv("HF_TOKEN"))
+		cancel()
+		if hferr != nil {
+			sp.StopFail()
+			return "", hferr
+		}
+		_, quants, _ = hf.BuildFileRecords(files)
+	}
+
+	if len(quants) == 0 {
+		sp.StopFail()
+		return "", fmt.Errorf("no quantizations found for %s", target)
+	}
+	sp.StopSuccess(fmt.Sprintf("found %d quantization(s) for %s", len(quants), target))
+
+	bestQ, hasBest := hw.RecommendQuant(quants, prof.EffectiveBudgetGB)
+	fmt.Printf("\n  %sHardware: %s%s\n\n", colMuted, prof.Summary, ansiReset)
+	fmt.Printf("    %s[ 0]%s  %s%-14s%s  %sauto-select recommended (%s)%s\n",
+		colMint, ansiReset, colGlow, "auto", ansiReset, colMuted, bestQ.Quant, ansiReset)
+	for i, q := range quants {
+		fit := prof.ClassifyFit(q.ApproxVRAMGB)
+		fitCol := colMint
+		fitLabel := "fits"
+		if fit == hw.FitTight {
+			fitCol = colAmber
+			fitLabel = "tight"
+		} else if fit == hw.FitTooBig {
+			fitCol = colCoral
+			fitLabel = "large"
+		}
+		star := "  "
+		if hasBest && q.Quant == bestQ.Quant {
+			star = colGlow + "★ " + ansiReset
+		}
+		tps := prof.EstimateTokPerSec(q.TotalBytes)
+		ctxEst := prof.EstimateSafeContext(q.TotalBytes)
+		fmt.Printf("    %s[%2d]%s %s%s%-14s%s %9s  ~%5.1f GB VRAM  %s%-5s%s  ~%4.0f tok/s  ctx %s\n",
+			colMint, i+1, ansiReset, star,
+			colCream, q.Quant, ansiReset,
+			formatHumanBytes(q.TotalBytes), q.ApproxVRAMGB,
+			fitCol, fitLabel, ansiReset, tps, ctxEst)
+	}
+	fmt.Println()
+	pick := strings.TrimSpace(promptLine(reader, "  Select quant # (0=auto, Enter to keep current): "))
+	if pick == "" {
+		return "", nil
+	}
+	if pick == "0" || strings.EqualFold(pick, "auto") {
+		return "auto", nil
+	}
+	if n, err := strconv.Atoi(pick); err == nil && n >= 1 && n <= len(quants) {
+		return quants[n-1].Quant, nil
+	}
+	return pick, nil
 }
 
 func tuiReceiveModel(reader *bufio.Reader, prof hw.Profile) error {

@@ -295,6 +295,7 @@ func cmdConfig(args []string) error {
 			mbps = v
 		}
 		cfg.UploadCapMBps = mbps
+		cfg.SaveDirConfirmed = true
 		if err := config.SaveGlobal(cfg); err != nil {
 			return err
 		}
@@ -307,6 +308,7 @@ func cmdConfig(args []string) error {
 		}
 		v := strings.ToLower(args[1])
 		cfg.AutoSeed = (v == "on" || v == "true" || v == "1" || v == "yes")
+		cfg.SaveDirConfirmed = true
 		if err := config.SaveGlobal(cfg); err != nil {
 			return err
 		}
@@ -322,6 +324,7 @@ func cmdConfig(args []string) error {
 			return fmt.Errorf("thinking mode must be one of: collapse, show, off")
 		}
 		cfg.DefaultThinkingMode = v
+		cfg.SaveDirConfirmed = true
 		if err := config.SaveGlobal(cfg); err != nil {
 			return err
 		}
@@ -337,6 +340,7 @@ func cmdConfig(args []string) error {
 			return fmt.Errorf("backend must be one of: auto, cuda, vulkan, cpu")
 		}
 		cfg.PreferredBackend = v
+		cfg.SaveDirConfirmed = true
 		if err := config.SaveGlobal(cfg); err != nil {
 			return err
 		}
@@ -364,6 +368,7 @@ func cmdConfig(args []string) error {
 			}
 			cfg.SaveDir = abs
 		}
+		cfg.SaveDirConfirmed = true
 		if err := config.SaveGlobal(cfg); err != nil {
 			return err
 		}
