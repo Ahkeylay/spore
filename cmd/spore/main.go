@@ -44,8 +44,11 @@ var (
 	version       = "v0.1.0"
 )
 
-// defaultIndexURL is the static manifest index mirror served from GitHub raw.
-const defaultIndexURL = "https://raw.githubusercontent.com/Ahkeylay/spore-index/main"
+// defaultIndexSpec returns the active comma-separated multi-mirror manifest
+// index list ($SPORE_INDEX -> ~/.spore/config.json -> built-in mirrors).
+func defaultIndexSpec() string {
+	return config.LoadGlobal().EffectiveIndexSpec()
+}
 
 func resolverHTTPGet(url string) ([]byte, error) {
 	resp, err := seedCacheHTTP.Get(url)
@@ -435,7 +438,7 @@ func cmdPull(args []string) error {
 	fs := pflag.NewFlagSet("pull", pflag.ExitOnError)
 	quant := fs.String("quant", "", "quant filter (e.g. Q4_K_M, UD-IQ4_XS, or 'auto' for hardware fit)")
 	saveDir := fs.String("save-dir", defaultCacheDir(), "model download & seeding cache directory")
-	indexURL := fs.String("index", defaultIndexURL, "static Git/HTTP manifest index URL or local dir")
+	indexURL := fs.String("index", defaultIndexSpec(), "comma-separated static manifest index mirrors or local dirs")
 	openFace := fs.String("openface", "https://openface.co", "OpenFace catalog fallback URL/file (empty to disable)")
 	hfFallback := fs.Bool("hf-fallback", true, "fall back to direct Hugging Face pull if not in index/OpenFace")
 	hfToken := fs.String("hf-token", os.Getenv("HF_TOKEN"), "optional Hugging Face bearer token")
@@ -595,7 +598,7 @@ func cmdPull(args []string) error {
 
 func cmdInfo(args []string) error {
 	fs := pflag.NewFlagSet("info", pflag.ExitOnError)
-	indexURL := fs.String("index", defaultIndexURL, "static Git/HTTP manifest index URL or local dir")
+	indexURL := fs.String("index", defaultIndexSpec(), "comma-separated static manifest index mirrors or local dirs")
 	openFace := fs.String("openface", "https://openface.co", "OpenFace catalog fallback URL/file (empty to disable)")
 	hfFallback := fs.Bool("hf-fallback", true, "fall back to Hugging Face repo inspection if not in index/OpenFace")
 	hfToken := fs.String("hf-token", os.Getenv("HF_TOKEN"), "optional Hugging Face bearer token")
@@ -845,7 +848,7 @@ func prepareModelForExecution(ctx context.Context, opts execPullOpts) (*prepared
 		if opts.TrustedPubKey == "" {
 			opts.TrustedPubKey = ps.PubKeyEd25519
 		}
-		if ps.IndexURL != "" && opts.IndexURL == defaultIndexURL {
+		if ps.IndexURL != "" && opts.IndexURL == defaultIndexSpec() {
 			opts.IndexURL = ps.IndexURL
 		}
 		if ps.LANOnly {
@@ -987,7 +990,7 @@ func cmdRun(args []string) error {
 	fs := pflag.NewFlagSet("run", pflag.ExitOnError)
 	quant := fs.String("quant", "", "quant filter (e.g. Q4_K_M, UD-IQ4_XS, or 'auto' for hardware fit)")
 	saveDir := fs.String("save-dir", defaultCacheDir(), "model download & seeding cache directory")
-	indexURL := fs.String("index", defaultIndexURL, "static Git/HTTP manifest index URL or local dir")
+	indexURL := fs.String("index", defaultIndexSpec(), "comma-separated static manifest index mirrors or local dirs")
 	openFace := fs.String("openface", "https://openface.co", "OpenFace catalog fallback URL/file (empty to disable)")
 	hfFallback := fs.Bool("hf-fallback", true, "fall back to direct Hugging Face pull if not in index/OpenFace")
 	hfToken := fs.String("hf-token", os.Getenv("HF_TOKEN"), "optional Hugging Face bearer token")
@@ -1124,7 +1127,7 @@ func cmdSeedCache(args []string) error {
 	fs := pflag.NewFlagSet("seed-cache", pflag.ExitOnError)
 	rootDir := fs.String("dir", ".", "root directory to scan recursively for existing .gguf files")
 	auto := fs.Bool("auto", false, "automatically discover and scan LM Studio, spore, and Hugging Face local caches")
-	indexURL := fs.String("index", defaultIndexURL, "static manifest index: local dir of .manifest.json files, or HTTP base with optional index.json listing")
+	indexURL := fs.String("index", defaultIndexSpec(), "comma-separated static manifest index mirrors or local dirs")
 	trusted := fs.String("trusted-pubkey", "", "pinned base64 Ed25519 pubkey")
 	maxUp := fs.Int("max-upload", config.LoadGlobal().UploadCapKBps(), "upload cap in KB/s (0 = unlimited)")
 	maxUpMB := fs.Float64("max-upload-mbps", -1, "upload cap in MB/s (0 = unlimited; overrides --max-upload)")
@@ -1501,9 +1504,26 @@ func tryIndexTorrentForManifest(index string, m *manifest.SignedManifest) *torre
 	return spec
 }
 
-// loadIndexManifests collects signed manifests from a local index dir (recursive)
-// or an HTTP index base (index.json listing, or a directory listing of .manifest.json URLs).
-func loadIndexManifests(index string) ([]*manifest.SignedManifest, error) {
+// loadIndexManifests collects signed manifests across one or more comma-separated
+// index mirrors (local files/dirs, HTTP/Git mirrors, IPFS gateways, etc.), failing
+// over cleanly if a mirror is down, blocked (451/403), or unreachable.
+func loadIndexManifests(indexSpec string) ([]*manifest.SignedManifest, error) {
+	mirrors := resolver.SplitIndexMirrors(indexSpec)
+	if len(mirrors) == 0 {
+		return nil, fmt.Errorf("no index mirrors configured")
+	}
+	var errs []string
+	for _, mirror := range mirrors {
+		manifests, err := loadSingleIndexMirror(mirror)
+		if err == nil {
+			return manifests, nil
+		}
+		errs = append(errs, fmt.Sprintf("%s (%v)", mirror, err))
+	}
+	return nil, fmt.Errorf("all index mirrors failed: %s", strings.Join(errs, "; "))
+}
+
+func loadSingleIndexMirror(index string) ([]*manifest.SignedManifest, error) {
 	if st, err := os.Stat(index); err == nil && !st.IsDir() {
 		m, err := manifest.LoadFile(index)
 		if err != nil {
@@ -1539,29 +1559,35 @@ func loadIndexManifests(index string) ([]*manifest.SignedManifest, error) {
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(os.Stderr, "[spore] loaded %d manifest(s) from local index %s\n", len(out), index)
 		return out, nil
 	}
 
-	// Remote HTTP index
+	// Remote HTTP mirror
 	base := strings.TrimRight(index, "/")
 	var names []string
 	if b, err := resolverHTTPGet(base + "/index.json"); err == nil {
 		b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
-		var listing struct {
-			Manifests []string `json:"manifests"`
-			Files     []string `json:"files"`
-		}
-		if json.Unmarshal(b, &listing) == nil {
-			names = append(names, listing.Manifests...)
-			names = append(names, listing.Files...)
+		var arr []string
+		if json.Unmarshal(b, &arr) == nil {
+			names = append(names, arr...)
+		} else {
+			var listing struct {
+				Manifests []string `json:"manifests"`
+				Files     []string `json:"files"`
+			}
+			if json.Unmarshal(b, &listing) == nil {
+				names = append(names, listing.Manifests...)
+				names = append(names, listing.Files...)
+			}
 		}
 	} else {
-		if b, err := resolverHTTPGet(base + "/manifests/"); err == nil {
-			re := regexp.MustCompile(`href="([^"]+\.manifest\.json)"`)
-			for _, m := range re.FindAllStringSubmatch(string(b), -1) {
-				names = append(names, base+"/manifests/"+m[1])
-			}
+		b2, err2 := resolverHTTPGet(base + "/manifests/")
+		if err2 != nil {
+			return nil, fmt.Errorf("index.json: %v", err)
+		}
+		re := regexp.MustCompile(`href="([^"]+\.manifest\.json)"`)
+		for _, m := range re.FindAllStringSubmatch(string(b2), -1) {
+			names = append(names, base+"/manifests/"+m[1])
 		}
 	}
 	var (

@@ -109,7 +109,7 @@ func runChatWithPreset(overridePreset *config.ModelPreset, displayName string, a
 	fs := pflag.NewFlagSet("chat", pflag.ExitOnError)
 	quant := fs.String("quant", "", "quant filter (e.g. Q4_K_M or 'auto')")
 	saveDir := fs.String("save-dir", defaultCacheDir(), "model download cache directory")
-	indexURL := fs.String("index", defaultIndexURL, "static manifest index URL or local dir")
+	indexURL := fs.String("index", defaultIndexSpec(), "comma-separated static manifest index mirrors or local dirs")
 	openFace := fs.String("openface", "https://openface.co", "OpenFace catalog fallback URL/file")
 	hfFallback := fs.Bool("hf-fallback", true, "fall back to direct Hugging Face download if not in index/OpenFace")
 	hfToken := fs.String("hf-token", os.Getenv("HF_TOKEN"), "optional Hugging Face bearer token")

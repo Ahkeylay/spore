@@ -51,7 +51,7 @@ func printAndRecordSession(s swarm.SessionStats, modelsPulled int64) {
 
 func cmdSearch(args []string) error {
 	fs := pflag.NewFlagSet("search", pflag.ExitOnError)
-	indexURL := fs.String("index", defaultIndexURL, "static manifest index URL or local dir")
+	indexURL := fs.String("index", defaultIndexSpec(), "comma-separated static manifest index mirrors or local dirs")
 	trusted := fs.String("trusted-pubkey", "", "only show manifests signed by this base64 Ed25519 pubkey")
 	asJSON := fs.Bool("json", false, "output matching models as JSON")
 	fs.Parse(args)
@@ -544,7 +544,7 @@ func cmdDaemon(args []string) error {
 	fs := pflag.NewFlagSet("daemon", pflag.ExitOnError)
 	dir := fs.String("dir", "", "directory to seed (omit with --auto to scan LM Studio / local caches)")
 	auto := fs.Bool("auto", true, "automatically seed discovered LM Studio / local GGUF cache folders")
-	indexURL := fs.String("index", defaultIndexURL, "manifest index URL or local dir")
+	indexURL := fs.String("index", defaultIndexSpec(), "comma-separated manifest index mirrors or local dirs")
 	maxUp := fs.Int("max-upload", config.LoadGlobal().UploadCapKBps(), "background upload cap in KB/s (0 = unlimited)")
 	maxUpMB := fs.Float64("max-upload-mbps", -1, "background upload cap in MB/s (0 = unlimited; overrides --max-upload)")
 	port := fs.Int("port", 6881, "BitTorrent listen port")

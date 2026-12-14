@@ -212,3 +212,62 @@ func TestResolve_HTTPShareHandoffAndTamperCheck(t *testing.T) {
 		t.Fatalf("expected VerificationError, got %T: %v", err, err)
 	}
 }
+
+func TestResolve_MultiMirrorFallbackAndHardAbortOnBadSig(t *testing.T) {
+	_, signedValid, pubA := mintSignedFixture(t, "org/mirror-demo", []byte("mirror-payload-bytes"))
+	_, signedWrong, _ := mintSignedFixture(t, "org/mirror-demo", []byte("wrong-key-payload"))
+
+	validJSON, _ := json.Marshal(signedValid)
+	wrongJSON, _ := json.Marshal(signedWrong)
+
+	// Mirror 1 returns HTTP 451 (Unavailable For Legal Reasons / blocked)
+	blockedMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "blocked", http.StatusUnavailableForLegalReasons)
+	}))
+	defer blockedMirror.Close()
+
+	// Mirror 2 serves the valid signed manifest
+	goodMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "org__mirror-demo.manifest.json") || strings.HasSuffix(r.URL.Path, "org/mirror-demo.manifest.json") {
+			_, _ = w.Write(validJSON)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer goodMirror.Close()
+
+	// Mirror 3 serves a manifest signed by the WRONG key
+	tamperedMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "org__mirror-demo.manifest.json") || strings.HasSuffix(r.URL.Path, "org/mirror-demo.manifest.json") {
+			_, _ = w.Write(wrongJSON)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer tamperedMirror.Close()
+
+	// 1. Blocked mirror (451) must seamlessly fail over to Mirror 2!
+	got, err := Resolve("org/mirror-demo", Options{
+		IndexURL:      blockedMirror.URL + "," + goodMirror.URL,
+		TrustedPubKey: pubA,
+	})
+	if err != nil {
+		t.Fatalf("expected failover from 451 mirror to good mirror, got error: %v", err)
+	}
+	if got.Manifest == nil || got.Manifest.Payload.ModelID != "org/mirror-demo" {
+		t.Fatalf("unexpected resolved manifest: %+v", got)
+	}
+
+	// 2. Tampered mirror with wrong Ed25519 signature MUST hard-abort (never silently fall back)!
+	_, err = Resolve("org/mirror-demo", Options{
+		IndexURL:      tamperedMirror.URL + "," + goodMirror.URL,
+		TrustedPubKey: pubA,
+	})
+	if err == nil {
+		t.Fatal("expected VerificationError when mirror serves wrong-key manifest")
+	}
+	var verErr *VerificationError
+	if !errors.As(err, &verErr) {
+		t.Fatalf("expected VerificationError, got %T: %v", err, err)
+	}
+}

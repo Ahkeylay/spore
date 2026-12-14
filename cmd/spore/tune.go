@@ -268,12 +268,13 @@ func cmdConfig(args []string) error {
 		fmt.Printf("    Save Directory   : %s%s%s\n", colCream, cfg.EffectiveSaveDir(), ansiReset)
 		fmt.Printf("    Auto-Seed        : %s%v%s\n", colCream, cfg.AutoSeed, ansiReset)
 		fmt.Printf("    Thinking Display : %s%s%s  %s(collapse / show / off)%s\n", colCream, cfg.DefaultThinkingMode, ansiReset, colMuted, ansiReset)
-		fmt.Printf("    GPU Backend      : %s%s%s  %s(auto / cuda / vulkan / cpu)%s\n\n", colCream, cfg.PreferredBackend, ansiReset, colMuted, ansiReset)
+		fmt.Printf("    GPU Backend      : %s%s%s  %s(auto / cuda / vulkan / cpu)%s\n", colCream, cfg.PreferredBackend, ansiReset, colMuted, ansiReset)
+		fmt.Printf("    Index Mirrors    : %s%s%s\n\n", colCream, cfg.EffectiveIndexSpec(), ansiReset)
 		fmt.Printf("  %sExamples:%s\n", colMuted, ansiReset)
-		fmt.Printf("    spore config upload-cap 5        %s# cap background seeding to 5 MB/s%s\n", colMuted, ansiReset)
-		fmt.Printf("    spore config save-dir lmstudio   %s# write pulled GGUFs straight into LM Studio%s\n", colMuted, ansiReset)
-		fmt.Printf("    spore config thinking collapse   %s# collapse thinking with /think toggle%s\n", colMuted, ansiReset)
-		fmt.Printf("    spore config backend auto        %s# auto-pick CUDA / Vulkan / Metal%s\n\n", colMuted, ansiReset)
+		fmt.Printf("    spore config upload-cap 5                   %s# cap background seeding to 5 MB/s%s\n", colMuted, ansiReset)
+		fmt.Printf("    spore config save-dir lmstudio              %s# write pulled GGUFs straight into LM Studio%s\n", colMuted, ansiReset)
+		fmt.Printf("    spore config mirrors add https://mirror/idx %s# add a Codeberg / IPFS / self-hosted mirror%s\n", colMuted, ansiReset)
+		fmt.Printf("    spore config thinking collapse              %s# collapse thinking with /think toggle%s\n\n", colMuted, ansiReset)
 		return nil
 	}
 
@@ -369,8 +370,75 @@ func cmdConfig(args []string) error {
 		fmt.Printf("  %s*%s  Saved model download directory: %s\n", colMint, ansiReset, cfg.EffectiveSaveDir())
 		return nil
 
+	case "mirrors", "index", "index-mirrors":
+		if len(args) < 2 || strings.EqualFold(args[1], "list") {
+			fmt.Printf("\n  %sActive Index Mirrors (tried in order):%s\n", ansiBold+colGlow, ansiReset)
+			for i, m := range strings.Split(cfg.EffectiveIndexSpec(), ",") {
+				fmt.Printf("    %s[%d]%s %s\n", colMint, i+1, ansiReset, m)
+			}
+			fmt.Printf("\n  %sUsage: spore config mirrors <add <url|dir> | remove <url|dir> | reset>%s\n\n", colMuted, ansiReset)
+			return nil
+		}
+		switch strings.ToLower(args[1]) {
+		case "add":
+			if len(args) < 3 {
+				return fmt.Errorf("usage: spore config mirrors add <url-or-local-dir>")
+			}
+			u := strings.Trim(strings.TrimSpace(args[2]), `"'`)
+			if u == "" {
+				return fmt.Errorf("empty mirror URL/path")
+			}
+			cur := cfg.IndexMirrors
+			if len(cur) == 0 {
+				cur = append([]string(nil), config.DefaultIndexMirrors...)
+			}
+			for _, existing := range cur {
+				if strings.EqualFold(existing, u) {
+					fmt.Printf("  %s*%s  Mirror already configured: %s\n", colMint, ansiReset, u)
+					return nil
+				}
+			}
+			// Prepend user-added mirrors so custom sovereign mirrors (Codeberg, IPFS, LAN) take priority!
+			cfg.IndexMirrors = append([]string{u}, cur...)
+			if err := config.SaveGlobal(cfg); err != nil {
+				return err
+			}
+			fmt.Printf("  %s*%s  Added priority index mirror: %s\n", colMint, ansiReset, u)
+			return nil
+		case "remove", "rm":
+			if len(args) < 3 {
+				return fmt.Errorf("usage: spore config mirrors remove <url-or-local-dir>")
+			}
+			target := strings.Trim(strings.TrimSpace(args[2]), `"'`)
+			cur := cfg.IndexMirrors
+			if len(cur) == 0 {
+				cur = append([]string(nil), config.DefaultIndexMirrors...)
+			}
+			var kept []string
+			for _, existing := range cur {
+				if !strings.EqualFold(existing, target) {
+					kept = append(kept, existing)
+				}
+			}
+			cfg.IndexMirrors = kept
+			if err := config.SaveGlobal(cfg); err != nil {
+				return err
+			}
+			fmt.Printf("  %s*%s  Updated index mirrors (%d configured).\n", colMint, ansiReset, len(kept))
+			return nil
+		case "reset":
+			cfg.IndexMirrors = nil
+			if err := config.SaveGlobal(cfg); err != nil {
+				return err
+			}
+			fmt.Printf("  %s*%s  Reset index mirrors to built-in defaults.\n", colMint, ansiReset)
+			return nil
+		default:
+			return fmt.Errorf("usage: spore config mirrors <list | add <url|dir> | remove <url|dir> | reset>")
+		}
+
 	default:
-		return fmt.Errorf("unknown config key %q (try: show, upload-cap, save-dir, auto-seed, thinking, backend)", args[0])
+		return fmt.Errorf("unknown config key %q (try: show, upload-cap, save-dir, mirrors, auto-seed, thinking, backend)", args[0])
 	}
 }
 

@@ -34,9 +34,30 @@ func (e *VerificationError) Error() string { return e.Err.Error() }
 func (e *VerificationError) Unwrap() error { return e.Err }
 
 type Options struct {
-	IndexURL      string // e.g. raw GitHub/Git mirror URL or local directory containing manifests/
+	IndexURL      string // comma-separated static Git/HTTP mirror URLs or local dirs (tried in order)
 	OpenFaceAPI   string // optional fallback (e.g. https://openface.co or local catalog.jsonl)
 	TrustedPubKey string // optional pinned base64 Ed25519 pubkey
+}
+
+// SplitIndexMirrors parses a comma-separated list of static index mirrors
+// (HTTP/HTTPS URLs, IPFS gateways, Codeberg/GitHub raw URLs, or local dirs)
+// into a deduplicated, ordered slice.
+func SplitIndexMirrors(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		key := strings.ToLower(p)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	return out
 }
 
 type Resolved struct {
@@ -83,19 +104,27 @@ func Resolve(target string, opts Options) (*Resolved, error) {
 		}
 	}
 
-	// 3. Static Git/HTTP GGUF manifest index (e.g. <IndexURL>/manifests/<org>/<repo>.manifest.json)
+	// 3. Static Git/HTTP/local GGUF manifest index cascade (supports multi-mirror fallback).
+	// If any mirror is blocked, 404, 451, or offline, Spore seamlessly tries the next mirror.
+	// A cryptographic VerificationError ALWAYS hard-aborts and never fails over.
 	var indexErr error
-	if opts.IndexURL != "" {
-		res, err := tryStaticIndex(target, opts)
-		if err == nil {
-			return res, nil
+	if mirrors := SplitIndexMirrors(opts.IndexURL); len(mirrors) > 0 {
+		var errs []string
+		for _, mirror := range mirrors {
+			mOpts := opts
+			mOpts.IndexURL = mirror
+			res, err := tryStaticIndex(target, mOpts)
+			if err == nil {
+				return res, nil
+			}
+			// Never downgrade or bypass a cryptographic verification failure.
+			var verErr *VerificationError
+			if errors.As(err, &verErr) {
+				return nil, err
+			}
+			errs = append(errs, fmt.Sprintf("%s (%v)", mirror, err))
 		}
-		// Never downgrade a cryptographic verification failure to an unsigned fallback.
-		var verErr *VerificationError
-		if errors.As(err, &verErr) {
-			return nil, err
-		}
-		indexErr = err
+		indexErr = errors.New(strings.Join(errs, "; "))
 	}
 
 	// 4. Optional OpenFace catalog.jsonl fallback (remote URL or local snapshot file)

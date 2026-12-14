@@ -28,6 +28,36 @@ type GlobalConfig struct {
 	// Empty defaults to ~/.cache/spore. Can be pointed directly at LM Studio's
 	// models directory (~/.lmstudio/models/spore) for seamless write-back.
 	SaveDir string `json:"save_dir,omitempty"`
+	// IndexMirrors is an ordered multi-mirror fallback list of static manifest
+	// indexes (GitHub, Codeberg, IPFS gateway, self-hosted HTTP, or local dirs).
+	IndexMirrors []string `json:"index_mirrors,omitempty"`
+}
+
+// DefaultIndexMirrors returns the built-in multi-mirror fallback cascade so
+// Spore never depends on a single host or platform.
+var DefaultIndexMirrors = []string{
+	"https://raw.githubusercontent.com/Ahkeylay/spore-index/main",
+	"https://ahkeylay.github.io/spore-index",
+}
+
+// EffectiveIndexSpec returns a comma-separated mirror list from $SPORE_INDEX,
+// saved IndexMirrors, or DefaultIndexMirrors.
+func (g GlobalConfig) EffectiveIndexSpec() string {
+	if env := strings.TrimSpace(os.Getenv("SPORE_INDEX")); env != "" {
+		return env
+	}
+	if len(g.IndexMirrors) > 0 {
+		var clean []string
+		for _, m := range g.IndexMirrors {
+			if s := strings.TrimSpace(m); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		if len(clean) > 0 {
+			return strings.Join(clean, ",")
+		}
+	}
+	return strings.Join(DefaultIndexMirrors, ",")
 }
 
 // ModelPreset stores per-model inference tuning in ~/.spore/model_configs.json.

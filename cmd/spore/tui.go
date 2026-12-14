@@ -234,8 +234,8 @@ func tuiUnifiedSearch(reader *bufio.Reader, prof hw.Profile, initialQuery string
 	var candidates []searchCandidate
 	seen := make(map[string]bool)
 
-	// 1. Verified Spore P2P index
-	if manifests, err := loadIndexManifests(defaultIndexURL); err == nil {
+	// 1. Verified Spore P2P index (supports multi-mirror fallback)
+	if manifests, err := loadIndexManifests(defaultIndexSpec()); err == nil {
 		qLower := strings.ToLower(query)
 		for _, m := range manifests {
 			if manifest.Verify(m, "") != nil {
