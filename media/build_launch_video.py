@@ -96,16 +96,18 @@ def setup_world_and_render():
     scene.frame_start = 1
     scene.frame_end = TOTAL_FRAMES
     scene.render.fps = FPS
-    scene.render.resolution_x = 1920
-    scene.render.resolution_y = 1080
+    scene.render.resolution_x = 2560
+    scene.render.resolution_y = 1440
     scene.render.resolution_percentage = 100
+    # Film-grade shadow dithering eliminates 8-bit dark-gradient banding & blocky blacks
+    scene.render.dither_intensity = 1.5
 
     if hasattr(scene.eevee, "taa_render_samples"):
-        scene.eevee.taa_render_samples = 24
+        scene.eevee.taa_render_samples = 36
     if hasattr(scene.eevee, "use_raytracing"):
         scene.eevee.use_raytracing = True
 
-    # AgX / Filmic clean contrast
+    # AgX clean high-contrast tone curve
     try:
         scene.view_settings.look = "AgX - Medium High Contrast"
     except Exception:
@@ -118,8 +120,10 @@ def setup_world_and_render():
         img_set.file_format = "FFMPEG"
     scene.render.ffmpeg.format = "MPEG4"
     scene.render.ffmpeg.codec = "H264"
-    scene.render.ffmpeg.constant_rate_factor = "HIGH"
-    scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+    # Visually lossless H.264 mastering so dark obsidian reflections have ZERO macroblocking!
+    scene.render.ffmpeg.constant_rate_factor = "PERC_LOSSLESS"
+    scene.render.ffmpeg.ffmpeg_preset = "BEST"
+    scene.render.ffmpeg.gopsize = 15
     scene.render.filepath = OUT_MP4
 
     # Deep space obsidian void
@@ -156,11 +160,11 @@ def setup_world_and_render():
 
 
 def build_orbital_stage_and_lights():
-    # 1. Silky brushed dark-obsidian stage floor (ends cleanly before the distant orbital horizon)
+    # 1. Silky brushed dark-obsidian stage floor (cleaner mirror-brushed reflection, zero banding)
     bpy.ops.mesh.primitive_plane_add(size=36.0, location=(0.0, 4.0, FLOOR_Z))
     floor = bpy.context.active_object
     floor.name = "ObsidianFloor"
-    floor_mat = make_metal_mat("ObsidianFloorMat", (0.0025, 0.0045, 0.004, 1.0), metallic=0.68, roughness=0.28, coat=0.25)
+    floor_mat = make_metal_mat("ObsidianFloorMat", (0.002, 0.0038, 0.0034, 1.0), metallic=0.72, roughness=0.20, coat=0.30)
     floor.data.materials.append(floor_mat)
 
     # 2. True wide SpaceX Orbital Horizon Limb: massive 140m planetary arc spanning
@@ -536,11 +540,11 @@ def main():
         if hasattr(scene.render.image_settings, "media_type"):
             scene.render.image_settings.media_type = "IMAGE"
         scene.render.image_settings.file_format = "PNG"
-        for f in (65, 190, 320, 455, 700, 895, 1080, 1275):
+        for f in (65, 700, 1275):
             scene.frame_set(f)
             scene.render.filepath = os.path.join(MEDIA_DIR, f"preview_{f:04d}.png")
             bpy.ops.render.render(write_still=True)
-        print("[spore-video] Rendered 8 SpaceX-style preview keyframes!")
+        print("[spore-video] Rendered 3 1440p QHD preview keyframes!")
         return
 
     print(f"[spore-video] Rendering 1350 frames (45s @ 30fps) -> {OUT_MP4} ...")

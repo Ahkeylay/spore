@@ -53,7 +53,7 @@ function New-RoundedRectPath([float]$x, [float]$y, [float]$w, [float]$h, [float]
 $FontMono     = New-Object System.Drawing.Font("Cascadia Mono", 25, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
 $FontMonoBold = New-Object System.Drawing.Font("Cascadia Mono", 25, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
 $FontTitleBar = New-Object System.Drawing.Font("Segoe UI Semibold", 18, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-$FontHeroBig  = New-Object System.Drawing.Font("Segoe UI", 74, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+$FontHeroBig  = New-Object System.Drawing.Font("Segoe UI", 68, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
 $FontLogoBig  = New-Object System.Drawing.Font("Segoe UI", 112, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
 $FontHeroSub  = New-Object System.Drawing.Font("Segoe UI Semibold", 30, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
 $FontCaption  = New-Object System.Drawing.Font("Segoe UI Semibold", 27, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
@@ -63,8 +63,13 @@ $FontCTA      = New-Object System.Drawing.Font("Cascadia Mono", 26, [System.Draw
 $SF = [System.Drawing.StringFormat]::GenericTypographic.Clone()
 $SF.FormatFlags = $SF.FormatFlags -bor [System.Drawing.StringFormatFlags]::MeasureTrailingSpaces
 
+$Scale = 4.0 / 3.0  # Native 1440p QHD vector supersampling (2240x1306 terminal, 2560x1440 HUD)
 $W = 1680
 $H = 980
+$Wpx = [int][math]::Round($W * $Scale)
+$Hpx = [int][math]::Round($H * $Scale)
+$HudWpx = 2560
+$HudHpx = 1440
 $_tmpBmp = New-Object System.Drawing.Bitmap(64, 64)
 $_tmpG = [System.Drawing.Graphics]::FromImage($_tmpBmp)
 $CharW = $_tmpG.MeasureString("MMMMMMMMMM", $FontMono, 0, $SF).Width / 10.0
@@ -78,8 +83,9 @@ function New-Span([string]$t, [System.Drawing.Color]$c, [bool]$b = $false) {
 }
 
 function New-TerminalCanvas([string]$windowTitle) {
-    $bmp = New-Object System.Drawing.Bitmap($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bmp = New-Object System.Drawing.Bitmap($Wpx, $Hpx, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.ScaleTransform($Scale, $Scale)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
     $g.Clear($C_BG)
@@ -577,8 +583,9 @@ function Render-ShareAndScale([string]$outPath, [int]$tick, [bool]$showScale) {
 
 # Centered stark editorial Cold-Open plate (SpaceX mission film style)
 function Render-HudEditorialCenter([string]$outPath, [string]$eyebrow, [string]$headline, [string]$sub1) {
-    $bmp = New-Object System.Drawing.Bitmap(1920, 1080, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bmp = New-Object System.Drawing.Bitmap($HudWpx, $HudHpx, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.ScaleTransform($Scale, $Scale)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
     $g.Clear([System.Drawing.Color]::Transparent)
@@ -615,8 +622,9 @@ function Render-HudEditorialCenter([string]$outPath, [string]$eyebrow, [string]$
 
 # Minimalist SpaceX telemetry header + clean bottom caption framing the TUI monolith
 function Render-HudTopBadge([string]$outPath, [string]$sectionNum, [string]$pillText, [string]$subLine) {
-    $bmp = New-Object System.Drawing.Bitmap(1920, 1080, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bmp = New-Object System.Drawing.Bitmap($HudWpx, $HudHpx, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.ScaleTransform($Scale, $Scale)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
     $g.Clear([System.Drawing.Color]::Transparent)
@@ -652,8 +660,9 @@ function Render-HudTopBadge([string]$outPath, [string]$sectionNum, [string]$pill
 
 # Monumental SpaceX-grade centered Finale plate
 function Render-HudFinale([string]$outPath, [string]$repoUrl) {
-    $bmp = New-Object System.Drawing.Bitmap(1920, 1080, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bmp = New-Object System.Drawing.Bitmap($HudWpx, $HudHpx, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.ScaleTransform($Scale, $Scale)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
     $g.Clear([System.Drawing.Color]::Transparent)
@@ -710,7 +719,7 @@ Write-Host "[1/2] Rendering 7 SpaceX-style editorial HUD plates..." -ForegroundC
 
 Render-HudEditorialCenter (Join-Path $HudDir "hud_act1a.png") `
     "O P E N   W E I G H T   I N F R A S T R U C T U R E" `
-    "OPEN AI SHOULD STAY OPEN." `
+    "OPEN SOURCE AI SHOULD STAY OPEN." `
     "No centralized hub.   No silent takedowns.   No accounts."
 
 Render-HudEditorialCenter (Join-Path $HudDir "hud_act1b.png") `
