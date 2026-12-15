@@ -53,12 +53,12 @@ function New-RoundedRectPath([float]$x, [float]$y, [float]$w, [float]$h, [float]
 $FontMono     = New-Object System.Drawing.Font("Cascadia Mono", 25, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
 $FontMonoBold = New-Object System.Drawing.Font("Cascadia Mono", 25, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
 $FontTitleBar = New-Object System.Drawing.Font("Segoe UI Semibold", 18, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-$FontHeroBig  = New-Object System.Drawing.Font("Segoe UI", 76, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-$FontLogoBig  = New-Object System.Drawing.Font("Segoe UI", 104, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-$FontHeroSub  = New-Object System.Drawing.Font("Segoe UI Semibold", 32, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-$FontCaption  = New-Object System.Drawing.Font("Segoe UI Semibold", 29, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-$FontBadge    = New-Object System.Drawing.Font("Segoe UI", 23, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-$FontCTA      = New-Object System.Drawing.Font("Cascadia Mono", 28, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+$FontHeroBig  = New-Object System.Drawing.Font("Segoe UI", 74, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+$FontLogoBig  = New-Object System.Drawing.Font("Segoe UI", 112, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+$FontHeroSub  = New-Object System.Drawing.Font("Segoe UI Semibold", 30, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+$FontCaption  = New-Object System.Drawing.Font("Segoe UI Semibold", 27, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+$FontBadge    = New-Object System.Drawing.Font("Segoe UI Semibold", 19, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+$FontCTA      = New-Object System.Drawing.Font("Cascadia Mono", 26, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
 
 $SF = [System.Drawing.StringFormat]::GenericTypographic.Clone()
 $SF.FormatFlags = $SF.FormatFlags -bor [System.Drawing.StringFormatFlags]::MeasureTrailingSpaces
@@ -572,59 +572,49 @@ function Render-ShareAndScale([string]$outPath, [int]$tick, [bool]$showScale) {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Transparent 1920x1080 RGBA HUD Plates (Zero version numbers, human voice!)
+# Transparent 1920x1080 RGBA SpaceX / Apple Pro Editorial HUD Plates
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Top-sky editorial hero overlay: sits cleanly in top 34% above the 3D mascot stage!
-function Render-HudSkyHero([string]$outPath, [string]$eyebrow, [string]$headline, [string]$sub1, [string]$sub2) {
+# Centered stark editorial Cold-Open plate (SpaceX mission film style)
+function Render-HudEditorialCenter([string]$outPath, [string]$eyebrow, [string]$headline, [string]$sub1) {
     $bmp = New-Object System.Drawing.Bitmap(1920, 1080, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
     $g.Clear([System.Drawing.Color]::Transparent)
 
-    # Soft top-sky dark gradient veil so white/mint typography reads effortlessly above 3D mascot
-    $topGrad = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.Rectangle(0, 0, 1920, 420)),
-        (Col "#030A07" 210),
-        (Col "#030A07" 0),
-        90.0
-    )
-    $g.FillRectangle($topGrad, 0, 0, 1920, 420)
-    $topGrad.Dispose()
-
     $centerFmt = New-Object System.Drawing.StringFormat
     $centerFmt.Alignment = [System.Drawing.StringAlignment]::Center
 
+    # Subtle architectural hairline rule above headline
+    $rulePen = New-Object System.Drawing.Pen((Col "#2EE59D" 140), 1.5)
+    $g.DrawLine($rulePen, 870, 392, 1050, 392)
+    $rulePen.Dispose()
+
     if ($eyebrow) {
-        $ebB = New-Object System.Drawing.SolidBrush($C_MINT)
-        $g.DrawString($eyebrow, $FontBadge, $ebB, 960, 56, $centerFmt)
+        $ebB = New-Object System.Drawing.SolidBrush((Col "#2EE59D" 235))
+        $g.DrawString($eyebrow, $FontBadge, $ebB, 960, 414, $centerFmt)
         $ebB.Dispose()
     }
 
     $shB = New-Object System.Drawing.SolidBrush((Col "#000000" 190))
-    $hdB = New-Object System.Drawing.SolidBrush($C_CREAM)
-    $g.DrawString($headline, $FontHeroBig, $shB, 963, 103, $centerFmt)
-    $g.DrawString($headline, $FontHeroBig, $hdB, 960, 100, $centerFmt)
+    $hdB = New-Object System.Drawing.SolidBrush((Col "#F6F8F7" 255))
+    $g.DrawString($headline, $FontHeroBig, $shB, 963, 463, $centerFmt)
+    $g.DrawString($headline, $FontHeroBig, $hdB, 960, 460, $centerFmt)
     $shB.Dispose(); $hdB.Dispose()
 
     if ($sub1) {
-        $s1B = New-Object System.Drawing.SolidBrush($C_MINT)
-        $g.DrawString($sub1, $FontHeroSub, $s1B, 960, 206, $centerFmt)
+        $s1B = New-Object System.Drawing.SolidBrush((Col "#A4B2AC" 255))
+        $g.DrawString($sub1, $FontHeroSub, $s1B, 960, 576, $centerFmt)
         $s1B.Dispose()
-    }
-    if ($sub2) {
-        $s2B = New-Object System.Drawing.SolidBrush($C_MUTED)
-        $g.DrawString($sub2, $FontBadge, $s2B, 960, 260, $centerFmt)
-        $s2B.Dispose()
     }
 
     $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
     $g.Dispose(); $bmp.Dispose()
 }
 
-# Clean top pill + bottom caption framing the floating glass terminal (Acts 2-5)
-function Render-HudTopBadge([string]$outPath, [string]$pillText, [string]$subLine) {
+# Minimalist SpaceX telemetry header + clean bottom caption framing the TUI monolith
+function Render-HudTopBadge([string]$outPath, [string]$sectionNum, [string]$pillText, [string]$subLine) {
     $bmp = New-Object System.Drawing.Bitmap(1920, 1080, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
@@ -634,24 +624,25 @@ function Render-HudTopBadge([string]$outPath, [string]$pillText, [string]$subLin
     $centerFmt = New-Object System.Drawing.StringFormat
     $centerFmt.Alignment = [System.Drawing.StringAlignment]::Center
 
-    $sz = $g.MeasureString($pillText, $FontBadge)
-    $pw = [math]::Max(320, $sz.Width + 68)
-    $px = (1920 - $pw) / 2
-    $py = 34
-    $pp = New-RoundedRectPath $px $py $pw 44 22
-    $bg = New-Object System.Drawing.SolidBrush((Col "#071812" 230))
-    $pn = New-Object System.Drawing.Pen((Col "#2EE59D" 210), 1.8)
-    $g.FillPath($bg, $pp)
-    $g.DrawPath($pn, $pp)
-    $tb = New-Object System.Drawing.SolidBrush($C_MINT)
-    $g.DrawString($pillText, $FontBadge, $tb, 960, ($py + 7), $centerFmt)
-    $pp.Dispose(); $bg.Dispose(); $pn.Dispose(); $tb.Dispose()
+    # Ultra-clean architectural telemetry bar at top (thin hairlines, zero bulky neon pills)
+    $label = "$sectionNum   /   $pillText"
+    $sz = $g.MeasureString($label, $FontBadge)
+    $lineHalf = ($sz.Width / 2.0) + 28
+    $hPen = New-Object System.Drawing.Pen((Col "#FFFFFF" 48), 1.0)
+    $g.DrawLine($hPen, [math]::Max(180, 960 - $lineHalf - 160), 54, (960 - $lineHalf), 54)
+    $g.DrawLine($hPen, (960 + $lineHalf), 54, [math]::Min(1740, 960 + $lineHalf + 160), 54)
+    $hPen.Dispose()
+
+    # Tiny crisp emerald accent dot + stark editorial label
+    $tb = New-Object System.Drawing.SolidBrush((Col "#D9E4DF" 245))
+    $g.DrawString($label, $FontBadge, $tb, 960, 41, $centerFmt)
+    $tb.Dispose()
 
     if ($subLine) {
-        $shB = New-Object System.Drawing.SolidBrush((Col "#000000" 185))
-        $sb  = New-Object System.Drawing.SolidBrush($C_CREAM)
-        $g.DrawString($subLine, $FontCaption, $shB, 962, 984, $centerFmt)
-        $g.DrawString($subLine, $FontCaption, $sb, 960, 982, $centerFmt)
+        $shB = New-Object System.Drawing.SolidBrush((Col "#000000" 190))
+        $sb  = New-Object System.Drawing.SolidBrush((Col "#E6EEEA" 250))
+        $g.DrawString($subLine, $FontCaption, $shB, 962, 996, $centerFmt)
+        $g.DrawString($subLine, $FontCaption, $sb, 960, 994, $centerFmt)
         $shB.Dispose(); $sb.Dispose()
     }
 
@@ -659,7 +650,7 @@ function Render-HudTopBadge([string]$outPath, [string]$pillText, [string]$subLin
     $g.Dispose(); $bmp.Dispose()
 }
 
-# Grand Finale HUD (clean upper-center above the glowing 3D mascot swarm, NO version number!)
+# Monumental SpaceX-grade centered Finale plate
 function Render-HudFinale([string]$outPath, [string]$repoUrl) {
     $bmp = New-Object System.Drawing.Bitmap(1920, 1080, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -667,60 +658,45 @@ function Render-HudFinale([string]$outPath, [string]$repoUrl) {
     $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
     $g.Clear([System.Drawing.Color]::Transparent)
 
-    # Top-sky veil for crystal-clear hero logo above the 3D mascot swarm
-    $topGrad = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.Rectangle(0, 0, 1920, 480)),
-        (Col "#030A07" 220),
-        (Col "#030A07" 0),
-        90.0
-    )
-    $g.FillRectangle($topGrad, 0, 0, 1920, 480)
-    $topGrad.Dispose()
-
-    # Subtle bottom-floor veil for clean footer strip
-    $botGrad = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.Rectangle(0, 880, 1920, 200)),
-        (Col "#030A07" 0),
-        (Col "#030A07" 220),
-        90.0
-    )
-    $g.FillRectangle($botGrad, 0, 880, 1920, 200)
-    $botGrad.Dispose()
-
     $centerFmt = New-Object System.Drawing.StringFormat
     $centerFmt.Alignment = [System.Drawing.StringAlignment]::Center
 
-    $ebB = New-Object System.Drawing.SolidBrush($C_MINT)
-    $g.DrawString("SECURE P2P MESH FOR OPEN SOURCE AI", $FontBadge, $ebB, 960, 44, $centerFmt)
+    # Subtle architectural hairline above wordmark
+    $rulePen = New-Object System.Drawing.Pen((Col "#2EE59D" 165), 1.5)
+    $g.DrawLine($rulePen, 880, 290, 1040, 290)
+    $rulePen.Dispose()
+
+    $ebB = New-Object System.Drawing.SolidBrush((Col "#2EE59D" 235))
+    $g.DrawString("S E C U R E   P 2 P   M E S H   F O R   O P E N   S O U R C E   A I", $FontBadge, $ebB, 960, 314, $centerFmt)
     $ebB.Dispose()
 
-    $shB = New-Object System.Drawing.SolidBrush((Col "#000000" 190))
-    $lgB = New-Object System.Drawing.SolidBrush($C_CREAM)
-    $g.DrawString("SPORE", $FontLogoBig, $shB, 964, 78, $centerFmt)
-    $g.DrawString("SPORE", $FontLogoBig, $lgB, 960, 74, $centerFmt)
+    $shB = New-Object System.Drawing.SolidBrush((Col "#000000" 200))
+    $lgB = New-Object System.Drawing.SolidBrush((Col "#F8FAF9" 255))
+    $g.DrawString("S P O R E", $FontLogoBig, $shB, 964, 362, $centerFmt)
+    $g.DrawString("S P O R E", $FontLogoBig, $lgB, 960, 358, $centerFmt)
     $shB.Dispose(); $lgB.Dispose()
 
-    $subB = New-Object System.Drawing.SolidBrush($C_MUTED)
-    $g.DrawString("Open source AI belongs to everyone.", $FontHeroSub, $subB, 960, 198, $centerFmt)
+    $subB = New-Object System.Drawing.SolidBrush((Col "#A4B2AC" 255))
+    $g.DrawString("Open source AI belongs to everyone.", $FontHeroSub, $subB, 960, 514, $centerFmt)
     $subB.Dispose()
 
-    # Clean GitHub link pill (short, readable, zero ugly raw URLs!)
+    # Clean machined hairline URL badge
     $urlSz = $g.MeasureString($repoUrl, $FontCTA)
-    $boxW = [math]::Max(520, $urlSz.Width + 96)
-    $boxH = 62
+    $boxW = [math]::Max(480, $urlSz.Width + 88)
+    $boxH = 60
     $bx = (1920 - $boxW) / 2
-    $by = 256
-    $bp = New-RoundedRectPath $bx $by $boxW $boxH 31
-    $bgB = New-Object System.Drawing.SolidBrush((Col "#071A13" 240))
-    $pen = New-Object System.Drawing.Pen($C_MINT, 2.4)
+    $by = 594
+    $bp = New-RoundedRectPath $bx $by $boxW $boxH 8
+    $bgB = New-Object System.Drawing.SolidBrush((Col "#08120F" 225))
+    $pen = New-Object System.Drawing.Pen((Col "#2EE59D" 175), 1.5)
     $g.FillPath($bgB, $bp)
     $g.DrawPath($pen, $bp)
-    $uB = New-Object System.Drawing.SolidBrush($C_GLOW)
-    $g.DrawString($repoUrl, $FontCTA, $uB, 960, ($by + 14), $centerFmt)
+    $uB = New-Object System.Drawing.SolidBrush((Col "#E8F7F1" 255))
+    $g.DrawString($repoUrl, $FontCTA, $uB, 960, ($by + 13), $centerFmt)
     $bp.Dispose(); $bgB.Dispose(); $pen.Dispose(); $uB.Dispose()
 
-    $ftB = New-Object System.Drawing.SolidBrush($C_CREAM)
-    $g.DrawString("Windows  ·  macOS  ·  Linux  ·  Zero Accounts  ·  15 MB Single Binary  ·  MIT", $FontBadge, $ftB, 960, 1020, $centerFmt)
+    $ftB = New-Object System.Drawing.SolidBrush((Col "#7E8E87" 240))
+    $g.DrawString("WINDOWS   ·   MACOS   ·   LINUX   ·   ZERO ACCOUNTS   ·   15 MB SINGLE BINARY   ·   MIT", $FontBadge, $ftB, 960, 990, $centerFmt)
     $ftB.Dispose()
 
     $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
@@ -730,35 +706,33 @@ function Render-HudFinale([string]$outPath, [string]$repoUrl) {
 # ─────────────────────────────────────────────────────────────────────────────
 # GENERATE ALL 7 HUD PLATES + 1350 ANIMATED 2K TERMINAL FRAMES (45s @ 30fps)
 # ─────────────────────────────────────────────────────────────────────────────
-Write-Host "[1/2] Rendering 7 HUD typography plates..." -ForegroundColor Cyan
+Write-Host "[1/2] Rendering 7 SpaceX-style editorial HUD plates..." -ForegroundColor Cyan
 
-Render-HudSkyHero (Join-Path $HudDir "hud_act1a.png") `
-    "OPEN SOURCE AI" `
+Render-HudEditorialCenter (Join-Path $HudDir "hud_act1a.png") `
+    "O P E N   W E I G H T   I N F R A S T R U C T U R E" `
     "OPEN AI SHOULD STAY OPEN." `
-    "No centralized hub.  No silent takedowns.  No accounts." `
-    ""
+    "No centralized hub.   No silent takedowns.   No accounts."
 
-Render-HudSkyHero (Join-Path $HudDir "hud_act1b.png") `
-    "OWNED BY THE COMMUNITY" `
+Render-HudEditorialCenter (Join-Path $HudDir "hud_act1b.png") `
+    "D E C E N T R A L I Z E D   B Y   D E S I G N" `
     "NO ONE SHOULD REMOVE YOUR FREEDOMS." `
-    "Every peer seeds what it pulls — a living P2P mesh for open weights." `
-    ""
+    "Every peer verifies, scans, and seeds — a resilient P2P mesh for open weights."
 
 Render-HudTopBadge (Join-Path $HudDir "hud_act2.png") `
-    "*  MEET SPORE" `
-    "Single 15 MB binary · Auto-fits your GPU VRAM or lets you pick Q8_0, Q6_K, BF16"
+    "01" "INTERACTIVE TUI & QUANT CONTROL" `
+    "Single 15 MB binary · Auto-fits your GPU VRAM, or lets you pick Q8_0, Q6_K, BF16"
 
 Render-HudTopBadge (Join-Path $HudDir "hud_act3.png") `
-    "*  EVERY DOWNLOAD VERIFIED & SCANNED" `
-    "Per-block SHA-256 · Ed25519 + TOFU · 5ms GGUF safety scan · Auto-seeds on finish"
+    "02" "VERIFIED PULL, 5MS SAFETY SCAN & AUTO-SEEDING" `
+    "Per-block SHA-256 · Ed25519 + TOFU · 5ms GGUF safety scan · Auto-seeds on completion"
 
 Render-HudTopBadge (Join-Path $HudDir "hud_act4.png") `
-    "*  TEST INSTANTLY  ·  USE ANY HARNESS" `
-    "Chat right inside Spore to verify — or connect LM Studio, Pi, Cursor, Claude Code & Codex"
+    "03" "INSTANT VERIFICATION & ANY HARNESS" `
+    "Test immediately in the same TUI — or point LM Studio, Pi, Cursor, Claude Code & Codex at it"
 
 Render-HudTopBadge (Join-Path $HudDir "hud_act5.png") `
-    "*  SHARE ANYWHERE  ·  BUILT TO SCALE" `
-    "Gigabit LAN & global P2P sharing · Zero-copy seeding · Signed releases for creators & teams"
+    "04" "INTERNET + LAN SHARING & BUILT TO SCALE" `
+    "Gigabit LAN & global P2P sharing · Zero-copy seeding · Signed releases for creators & fleets"
 
 Render-HudFinale (Join-Path $HudDir "hud_finale.png") $RepoURL
 
