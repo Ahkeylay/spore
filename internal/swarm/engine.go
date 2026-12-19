@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path"
@@ -58,6 +59,17 @@ type SessionStats struct {
 	PeakPeers       int
 }
 
+// DefaultICEServers provides public STUN servers so WebRTC/WebTorrent peers
+// behind home NAT routers can gather server-reflexive candidates and punch
+// straight through NAT without requiring manual port forwarding.
+var DefaultICEServers = []torrent.ICEServer{
+	{URLs: []string{
+		"stun:stun.l.google.com:19302",
+		"stun:stun1.l.google.com:19302",
+		"stun:stun.cloudflare.com:3478",
+	}},
+}
+
 func newTorrentClientConfig(cfg Config, listenPort int) *torrent.ClientConfig {
 	tcfg := torrent.NewDefaultClientConfig()
 	tcfg.DataDir = cfg.SaveDir
@@ -65,11 +77,17 @@ func newTorrentClientConfig(cfg Config, listenPort int) *torrent.ClientConfig {
 	tcfg.NoUpload = cfg.NoUpload
 	tcfg.ListenPort = listenPort
 	tcfg.DisablePEX = false
+	if os.Getenv("SPORE_DEBUG_TORRENT") == "" {
+		tcfg.Slogger = slog.New(slog.DiscardHandler)
+	}
 	if cfg.LANOnly {
 		tcfg.NoDHT = true
 		tcfg.DisableTrackers = true
 		tcfg.DisableWebseeds = true
+		tcfg.DisableWebtorrent = true
 		tcfg.NoDefaultPortForwarding = true
+	} else {
+		tcfg.ICEServerList = DefaultICEServers
 	}
 	if cfg.MaxUploadKBps > 0 {
 		bps := cfg.MaxUploadKBps * 1024
@@ -475,13 +493,11 @@ func (e *Engine) PullGGUF(
 	}
 
 	sp := ui.StartSpinner("connecting to swarm peers & metadata...")
-	select {
-	case <-t.GotInfo():
-		sp.StopSuccess("swarm metadata ready")
-	case <-ctx.Done():
+	if err := e.waitForMetadata(ctx, t, sp); err != nil {
 		sp.StopFail()
-		return nil, ctx.Err()
+		return nil, err
 	}
+	sp.StopSuccess("swarm metadata ready")
 
 	tFiles := t.Files()
 	entries := make([]gguf.FileEntry, 0, len(tFiles))
@@ -523,7 +539,17 @@ func (e *Engine) PullGGUF(
 
 	sel, err := gguf.SelectFiles(entries, quantFilter, wantMMProj)
 	if err != nil {
-		return nil, err
+		// Allow pulling arbitrary non-GGUF files/folders (datasets, LoRAs, archives)
+		// when no explicit quant filter was requested.
+		if strings.TrimSpace(quantFilter) == "" {
+			if generic, ok := selectAllNonPadFiles(entries); ok {
+				sel = generic
+				err = nil
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	wantSet := make(map[string]bool, len(sel.Files))
@@ -593,13 +619,11 @@ func (e *Engine) PullReadme(
 	}
 
 	sp := ui.StartSpinner("connecting to swarm for README.md...")
-	select {
-	case <-t.GotInfo():
-		sp.StopSuccess("swarm metadata ready")
-	case <-ctx.Done():
+	if err := e.waitForMetadata(ctx, t, sp); err != nil {
 		sp.StopFail()
-		return "", "", ctx.Err()
+		return "", "", err
 	}
+	sp.StopSuccess("swarm metadata ready")
 
 	var readme *torrent.File
 	var readmeRel string
@@ -870,6 +894,66 @@ func waitSelectedFiles(ctx context.Context, t *torrent.Torrent, files []*torrent
 		case <-ticker.C:
 		}
 	}
+}
+
+func (e *Engine) waitForMetadata(ctx context.Context, t *torrent.Torrent, sp *ui.Spinner) error {
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	start := time.Now()
+	warned := false
+	tick := 0
+
+	for {
+		select {
+		case <-t.GotInfo():
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			tick++
+			if tick%5 == 0 {
+				e.AnnounceLAN(t)
+			}
+			st := t.Stats()
+			active := st.ActivePeers
+			known := st.TotalPeers
+			if active > 0 {
+				sp.Update(fmt.Sprintf("fetching metadata (%d active / %d known peers)...", active, known))
+			} else if known > 0 {
+				sp.Update(fmt.Sprintf("connecting to swarm (%d peers found, dialing / NAT punch)...", known))
+			} else {
+				sp.Update("discovering peers via WebRTC / trackers / DHT...")
+			}
+			if !warned && active == 0 && time.Since(start) >= 20*time.Second {
+				warned = true
+				fmt.Fprintf(os.Stderr, "\n  %s[tip]%s still punching through NAT/firewall — make sure both sides run Spore v0.1.1+ (or pass --peer <ip:port>)\n",
+					ui.Amber, ui.Reset)
+			}
+		}
+	}
+}
+
+func selectAllNonPadFiles(entries []gguf.FileEntry) (gguf.Selection, bool) {
+	var files []gguf.FileEntry
+	for _, e := range entries {
+		if gguf.IsPadPath(e.Path) {
+			continue
+		}
+		files = append(files, e)
+	}
+	if len(files) == 0 {
+		return gguf.Selection{}, false
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	sel := gguf.Selection{
+		Quant:       "ASSET",
+		PrimaryPath: files[0].Path,
+	}
+	for _, f := range files {
+		sel.Files = append(sel.Files, f.Path)
+		sel.TotalBytes += f.Size
+	}
+	return sel, true
 }
 
 func resolveDiskPath(saveDir, torrentName string, f *torrent.File) string {

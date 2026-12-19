@@ -216,7 +216,7 @@ func startAutoDecentralizeSeeder(
 	dataDir := filepath.Dir(targetPath)
 
 	webSeeds := []string{hf.FileURL(repoID, pulled.Selection.PrimaryPath)}
-	mintRes, err := swarm.BuildHybridTorrent(targetPath, 0, swarm.DefaultTrackers, webSeeds)
+	mintRes, err := swarm.BuildHybridTorrent(targetPath, 0, webSeeds, swarm.DefaultTrackers)
 	if err != nil {
 		return nil, ""
 	}

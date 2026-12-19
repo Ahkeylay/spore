@@ -201,7 +201,7 @@ func cmdShare(args []string) error {
 		trackers = swarm.DefaultTrackers
 	}
 	sp := ui.StartSpinner(fmt.Sprintf("hashing & signing %s for P2P sharing...", filepath.Base(absTarget)))
-	mintRes, err := swarm.BuildHybridTorrent(absTarget, 0, trackers, nil)
+	mintRes, err := swarm.BuildHybridTorrent(absTarget, 0, nil, trackers)
 	if err != nil {
 		sp.StopFail()
 		return err
@@ -397,7 +397,7 @@ func cmdShare(args []string) error {
 	fmt.Printf("  %s│%s    %s%s%s  %s│%s\n", colMint, ansiReset, colGlow, runLine, ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s╰──────────────────────────────────────────────────────────────────╯%s\n", colMint, ansiReset)
 	if isGlobal && mintRes.Magnet != "" {
-		fmt.Printf("\n  %sGlobal internet P2P command (anyone in the world, zero server needed):%s\n", colGlow, ansiReset)
+		fmt.Printf("\n  %sGlobal internet P2P command (WebRTC NAT-punch + BitTorrent v2 — zero server needed):%s\n", colGlow, ansiReset)
 		fmt.Printf("    %sspore pull \"%s\"%s\n", ansiBold+colCream, mintRes.Magnet, ansiReset)
 	}
 	fmt.Println()

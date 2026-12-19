@@ -659,9 +659,16 @@ func cmdPull(args []string) error {
 		}
 	}
 
-	fmt.Printf("Primary GGUF -> %s\n", pulled.LocalPrimaryPath)
+	if strings.HasSuffix(strings.ToLower(pulled.LocalPrimaryPath), ".gguf") {
+		fmt.Printf("Primary GGUF -> %s\n", pulled.LocalPrimaryPath)
+	} else {
+		fmt.Printf("Saved File   -> %s\n", pulled.LocalPrimaryPath)
+	}
 	if pulled.LocalMMProjPath != "" {
 		fmt.Printf("MMProj GGUF  -> %s\n", pulled.LocalMMProjPath)
+	}
+	if len(pulled.LocalFiles) > 1 && !strings.HasSuffix(strings.ToLower(pulled.LocalPrimaryPath), ".gguf") {
+		fmt.Printf("Total Files  -> %d saved under %s\n", len(pulled.LocalFiles), *saveDir)
 	}
 
 	if *seed {

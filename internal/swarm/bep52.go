@@ -24,9 +24,12 @@ import (
 const bep52BlockSize = 16384 // 16 KiB per BEP-52
 
 var DefaultTrackers = []string{
+	"wss://tracker.openwebtorrent.com",
+	"wss://tracker.webtorrent.dev",
 	"udp://tracker.opentrackr.org:1337/announce",
 	"udp://open.stealth.si:80/announce",
 	"udp://tracker.torrent.eu.org:451/announce",
+	"udp://exodus.desync.com:6969/announce",
 }
 
 type MintedFile struct {

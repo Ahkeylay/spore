@@ -390,7 +390,7 @@ func cmdPin(args []string) error {
 		// Mint a permanent signed BEP-52 .torrent + .manifest.json right inside the pin archive!
 		archiveFolder := filepath.Dir(pulled.LocalPrimaryPath)
 		sp := ui.StartSpinner("minting immutable BEP-52 archive & Ed25519 manifest...")
-		if mintRes, merr := swarm.BuildHybridTorrent(archiveFolder, 0, swarm.DefaultTrackers, []string{hf.FileURL(hfRepo, "")}); merr == nil {
+		if mintRes, merr := swarm.BuildHybridTorrent(archiveFolder, 0, []string{hf.FileURL(hfRepo, "")}, swarm.DefaultTrackers); merr == nil {
 			_ = os.WriteFile(filepath.Join(pinDir, slug+".torrent"), mintRes.TorrentBytes, 0o644)
 			if keyPath, kerr := ensurePersonalSigningKey(""); kerr == nil {
 				var recs []manifest.FileRecord
