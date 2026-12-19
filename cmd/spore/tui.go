@@ -94,7 +94,7 @@ func renderSporeHero(prof hw.Profile, modelCount int, totalDisk int64, lt stats.
 		colMint, ansiReset, m4, colMuted, ansiReset, libLine, colMint, ansiReset)
 	fmt.Printf("  %s│%s %s  %sSwarm   %s  %s  %s│%s\n",
 		colMint, ansiReset, m5, colMuted, ansiReset, swarmLine, colMint, ansiReset)
-	fmt.Printf("  %s│%s %s  %sTrust   %s  %sML-DSA-65%s · %sML-KEM-768%s · %sBEP-52%s · %s5ms Scan%s  %s│%s\n",
+	fmt.Printf("  %s│%s %s  %sTrust   %s  %sML-DSA%s · %sML-KEM%s · %sBEP-52%s · %s5ms GGUF Scan%s  %s│%s\n",
 		colMint, ansiReset, m6, colMuted, ansiReset, colMint, ansiReset, colGlow, ansiReset, colLav, ansiReset, colAmber, ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s %s  %-50s  %s│%s\n",
 		colMint, ansiReset, m7, "", colMint, ansiReset)

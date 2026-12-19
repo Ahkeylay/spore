@@ -391,7 +391,7 @@ func runShareServe(ctx context.Context, modelArg string, httpPort int, binPath s
 	fmt.Println()
 	fmt.Printf("  %s╭──────────────────────────────────────────────────────────────────╮%s\n", colMint, ansiReset)
 	fmt.Printf("  %s│%s  %s* SPORE PQ GPU MESH%s  %s%s%s  %s[%s]%s  %s│%s\n",
-		colMint, ansiReset, ansiBold+colGlow, ansiReset, colCream, fitWidth(modelLabel, 33), ansiReset, colLavender, fitWidth(modeBadge, 5), ansiReset, colMint, ansiReset)
+		colMint, ansiReset, ansiBold+colGlow, ansiReset, colCream, fitWidth(modelLabel, 32), ansiReset, colLavender, fitWidth(modeBadge, 5), ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s  %s%s%s  %s│%s\n", colMint, ansiReset, colMuted, fitWidth(fmt.Sprintf("Device : %s · ctx %d · fa %s", srv.device, preset.ContextSize, preset.FlashAttn), 62), ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s  %s%s%s  %s│%s\n", colMint, ansiReset, colMint, fitWidth("Crypto : TLS 1.3 · X25519MLKEM768 (NIST FIPS 203) + Bearer", 62), ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s  %s%s%s  %s│%s\n", colMint, ansiReset, colCream, fitWidth("Local  : "+srv.apiBase+"/v1", 62), ansiReset, colMint, ansiReset)
@@ -502,7 +502,7 @@ func cmdConnect(args []string) error {
 	fmt.Println()
 	fmt.Printf("  %s╭──────────────────────────────────────────────────────────────────╮%s\n", colMint, ansiReset)
 	fmt.Printf("  %s│%s  %s* SPORE PQ GPU BRIDGE%s  %s%s%s  %s│%s\n",
-		colMint, ansiReset, ansiBold+colGlow, ansiReset, colCream, fitWidth(modelLabel, 38), ansiReset, colMint, ansiReset)
+		colMint, ansiReset, ansiBold+colGlow, ansiReset, colCream, fitWidth(modelLabel, 39), ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s  %s%s%s  %s│%s\n", colMint, ansiReset, colMuted, fitWidth(fmt.Sprintf("Remote : %s:%d (%s)", target.Host, target.Port, meta.Device), 62), ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s  %s%s%s  %s│%s\n", colMint, ansiReset, colMint, fitWidth("Tunnel : TLS 1.3 · "+curveLabel, 62), ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s├──────────────────────────────────────────────────────────────────┤%s\n", colMint, ansiReset)
