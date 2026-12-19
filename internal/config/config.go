@@ -228,7 +228,7 @@ func NormalizeModelKey(modelPathOrID string) string {
 	// If it looks like a local file path, key by its lowercase filename so moving
 	// folders or launching via full path vs TUI resolves the same saved preset.
 	if strings.ContainsAny(s, `\/`) && (strings.HasSuffix(strings.ToLower(s), ".gguf") || strings.Contains(s, "sha256-")) {
-		s = filepath.Base(s)
+		s = filepath.Base(strings.ReplaceAll(s, `\`, "/"))
 	}
 	return strings.ToLower(strings.TrimSpace(s))
 }
