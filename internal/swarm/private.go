@@ -24,6 +24,7 @@ type PrivateSwarm struct {
 	Name           string `json:"name"`
 	Org            string `json:"org"`
 	PubKeyEd25519  string `json:"pubkey_ed25519"`
+	PubKeyMLDSA65  string `json:"pubkey_mldsa65,omitempty"`
 	PSK            string `json:"psk"`
 	IndexURL       string `json:"index_url,omitempty"`
 	TrackerURL     string `json:"tracker_url,omitempty"`

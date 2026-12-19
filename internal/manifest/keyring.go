@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -14,6 +15,7 @@ import (
 const (
 	KeyStatusPinned  = "pinned"  // org was new; key just recorded
 	KeyStatusMatched = "matched" // org already pinned with this exact key
+	PQKeySuffix      = "#mldsa65"
 )
 
 // TOFU keyring: a JSON map of org -> base64 Ed25519 pubkey persisted at
@@ -170,6 +172,51 @@ func (k *Keyring) CheckOrPin(org, pubkey string) (string, error) {
 		org, pinned, pubkey, pubkey)
 }
 
+// PinPQ records (or intentionally overwrites) the NIST FIPS 204 ML-DSA-65
+// post-quantum public key for org.
+func (k *Keyring) PinPQ(org, pubkeyMLDSA65 string) error {
+	if org == "" || pubkeyMLDSA65 == "" {
+		return nil
+	}
+	return k.Pin(org+PQKeySuffix, pubkeyMLDSA65)
+}
+
+// CheckOrPinPQ enforces TOFU semantics (including downgrade protection!) for
+// an org's NIST FIPS 204 ML-DSA-65 post-quantum public key.
+func (k *Keyring) CheckOrPinPQ(org, pubkeyMLDSA65 string) (string, error) {
+	if org == "" {
+		return KeyStatusMatched, nil
+	}
+	pqSlot := org + PQKeySuffix
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	pinned, ok := k.keys[pqSlot]
+	if !ok {
+		if pubkeyMLDSA65 == "" {
+			return KeyStatusMatched, nil
+		}
+		k.keys[pqSlot] = pubkeyMLDSA65
+		if err := k.saveLocked(); err != nil {
+			delete(k.keys, pqSlot)
+			return "", err
+		}
+		return KeyStatusPinned, nil
+	}
+	if pubkeyMLDSA65 == "" {
+		return "", fmt.Errorf(
+			"POST-QUANTUM DOWNGRADE DETECTED for %q: keyring has a pinned ML-DSA-65 key, "+
+				"but this manifest omits its ML-DSA-65 signature (re-run with --allow-key-change only if intentional)",
+			org)
+	}
+	if pinned == pubkeyMLDSA65 {
+		return KeyStatusMatched, nil
+	}
+	return "", fmt.Errorf(
+		"POST-QUANTUM KEY MISMATCH for %q: pinned ML-DSA-65 key does not match manifest (possible MITM/key-swap); "+
+			"verify out-of-band or re-run with --allow-key-change",
+		org)
+}
+
 // OrgFromModelID extracts the "org" half of a "org/repo" model identifier.
 func OrgFromModelID(modelID string) string {
 	for i := 0; i < len(modelID); i++ {
@@ -180,14 +227,17 @@ func OrgFromModelID(modelID string) string {
 	return modelID
 }
 
-// Revoke removes a pinned publisher key for org from the keyring.
+// Revoke removes pinned Ed25519 and ML-DSA-65 publisher keys for org from the keyring.
 func (k *Keyring) Revoke(org string) (bool, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if _, ok := k.keys[org]; !ok {
+	_, hasEd := k.keys[org]
+	_, hasPQ := k.keys[org+PQKeySuffix]
+	if !hasEd && !hasPQ {
 		return false, nil
 	}
 	delete(k.keys, org)
+	delete(k.keys, org+PQKeySuffix)
 	if err := k.saveLocked(); err != nil {
 		return false, err
 	}
@@ -205,12 +255,15 @@ func (k *Keyring) Snapshot() map[string]string {
 	return out
 }
 
-// Orgs lists all pinned orgs (for `keyring list`).
+// Orgs lists all pinned orgs (for `keyring list`), excluding internal PQ slot suffixes.
 func (k *Keyring) Orgs() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	out := make([]string, 0, len(k.keys))
 	for org := range k.keys {
+		if strings.HasSuffix(org, PQKeySuffix) {
+			continue
+		}
 		out = append(out, org)
 	}
 	sort.Strings(out)

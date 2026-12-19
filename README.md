@@ -1,8 +1,13 @@
 # Spore
 
-**Faster than centralized hubs on release day. Cryptographically verified. Runner-agnostic. Zero extra disk bloat.**
+**Post-quantum private AirDrop, LAN GPU mesh, GGUF safety scanner, and P2P distribution for open-source AI — in a single 15 MB binary.**
 
-`spore` is a single-binary, zero-CGO Go CLI (`CGO_ENABLED=0`) for distributing, verifying, and running GGUF LLM weights over **BitTorrent v2 (BEP-52 hybrid)** with **Ed25519-signed manifests**, **hardware-aware quant selection (`:auto`)**, **inference-tied background seeding**, and **LAN multicast fleet sync**.
+`spore` is a zero-CGO Go CLI & interactive TUI (`CGO_ENABLED=0`) built on **NIST FIPS 203 (`ML-KEM-768`) + FIPS 204 (`ML-DSA-65`) + `Ed25519` hybrid post-quantum cryptography** (native in Go 1.27 stdlib, zero external crypto deps):
+
+- **Post-Quantum Private Sharing (`spore share <any-model-file-or-dir>`)** — end-to-end encrypted **TLS 1.3 `X25519MLKEM768` (FIPS 203)** with exact SHA-256 cert pinning + Bearer auth for private fine-tunes, datasets, LoRAs, or *any* large file (zero public DHT, zero plain HTTP).
+- **Post-Quantum LAN GPU Mesh (`spore share --serve` + `spore connect`)** — turn your desktop GPU into a PQ-encrypted private OpenAI + Anthropic endpoint for your MacBook or team (`Pi`, `Cursor`, `Claude Code`, `Codex`, `Open WebUI`, `LM Studio`) in 1 command.
+- **Public Decentralized Mesh (`spore share --global` / `spore pull`)** — hybrid `Ed25519 + ML-DSA-65` signed manifests over **BitTorrent v2 (BEP-52)**, **OpenFace**, **Hugging Face**, multi-mirror indexes, and **BEP-44 DHT**.
+- **5ms GGUF Safety Firewall (`spore scan`)** — inspects GGUF v2/v3 headers and `tokenizer.chat_template` Jinja strings on every download to catch SSTI / malicious template payloads before a model ever loads.
 
 ---
 

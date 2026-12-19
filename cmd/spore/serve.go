@@ -165,6 +165,7 @@ func cmdServe(args []string) error {
 	apiLine := fitWidth(fmt.Sprintf("OpenAI   : %s/v1  (api key: none)", srv.apiBase), 62)
 	webLine := fitWidth(fmt.Sprintf("Web UI   : %s", srv.apiBase), 62)
 	envLine := fitWidth("OPENAI_BASE_URL="+srv.apiBase+"/v1", 60)
+	anthLine := fitWidth("ANTHROPIC_BASE_URL="+srv.apiBase, 60)
 
 	fmt.Printf("\n  %s╭──────────────────────────────────────────────────────────────────╮%s\n", colMint, ansiReset)
 	fmt.Printf("  %s│%s  %s* SPORE SERVE%s  %s%s%s  %s[%s]%s  %s│%s\n",
@@ -179,6 +180,7 @@ func cmdServe(args []string) error {
 	fmt.Printf("  %s├──────────────────────────────────────────────────────────────────┤%s\n", colMint, ansiReset)
 	fmt.Printf("  %s│%s  %sConnect Pi, Cursor, Claude Code, Codex, Open WebUI, Continue:%s   %s│%s\n", colMint, ansiReset, colMuted, ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s    %s%s%s  %s│%s\n", colMint, ansiReset, ansiBold+colCream, envLine, ansiReset, colMint, ansiReset)
+	fmt.Printf("  %s│%s    %s%s%s  %s│%s\n", colMint, ansiReset, colGlow, anthLine, ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s╰──────────────────────────────────────────────────────────────────╯%s\n\n", colMint, ansiReset)
 	fmt.Fprintf(os.Stderr, "  %sServing on %s/v1 (Ctrl+C to stop)...%s\n", colMuted, srv.apiBase, ansiReset)
 

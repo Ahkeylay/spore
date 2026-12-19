@@ -53,6 +53,7 @@ func cmdSwarm(args []string) error {
 		if err != nil {
 			return err
 		}
+		_, pqPub, _ := manifest.PubKeysFromPEM(keyPath)
 		psk, err := swarm.GeneratePSK()
 		if err != nil {
 			return err
@@ -62,6 +63,7 @@ func cmdSwarm(args []string) error {
 			Name:           *name,
 			Org:            *org,
 			PubKeyEd25519:  pub,
+			PubKeyMLDSA65:  pqPub,
 			PSK:            psk,
 			IndexURL:       *indexURL,
 			TrackerURL:     *tracker,
@@ -74,14 +76,20 @@ func cmdSwarm(args []string) error {
 		}
 		if kr, err := manifest.DefaultKeyring(); err == nil {
 			_ = kr.Pin(*org, pub)
+			if pqPub != "" {
+				_ = kr.PinPQ(*org, pqPub)
+			}
 		}
 
 		invite, err := ps.EncodeInvite()
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Created private team swarm %q!\n", ps.Name)
-		fmt.Printf("  Org PubKey   : %s\n", ps.PubKeyEd25519)
+		fmt.Printf("Created post-quantum private team swarm %q!\n", ps.Name)
+		fmt.Printf("  Org Ed25519  : %s\n", ps.PubKeyEd25519)
+		if ps.PubKeyMLDSA65 != "" {
+			fmt.Printf("  Org ML-DSA-65: %.28s... (NIST FIPS 204)\n", ps.PubKeyMLDSA65)
+		}
 		fmt.Printf("  Signing Key  : %s (keep private — publisher only)\n", keyPath)
 		fmt.Printf("  LAN-Only     : %v\n\n", ps.LANOnly)
 		fmt.Println("Share this invite token with teammates:")
@@ -106,7 +114,14 @@ func cmdSwarm(args []string) error {
 		if err := kr.Pin(ps.Org, ps.PubKeyEd25519); err != nil {
 			return err
 		}
-		fmt.Printf("Joined private swarm %q (pinned org %q key %s).\n", ps.Name, ps.Org, ps.PubKeyEd25519)
+		if ps.PubKeyMLDSA65 != "" {
+			if err := kr.PinPQ(ps.Org, ps.PubKeyMLDSA65); err != nil {
+				return err
+			}
+			fmt.Printf("Joined post-quantum private swarm %q (pinned Ed25519 + ML-DSA-65 keys for org %q).\n", ps.Name, ps.Org)
+		} else {
+			fmt.Printf("Joined private swarm %q (pinned org %q key %s).\n", ps.Name, ps.Org, ps.PubKeyEd25519)
+		}
 		fmt.Printf("Use with: spore run --swarm %s <target>  or  spore share --swarm %s <model>\n", ps.Name, ps.Name)
 		return nil
 

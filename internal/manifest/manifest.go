@@ -3,6 +3,7 @@ package manifest
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -24,6 +25,9 @@ import (
 const (
 	SchemaV1       = "spore/manifest/v1"
 	LegacySchemaV1 = "llama-p2p/manifest/v1"
+	// MLDSAContext domain-separates NIST FIPS 204 ML-DSA-65 signatures for Spore.
+	MLDSAContext      = "spore/v1"
+	pemTypeMLDSA65Key = "ML-DSA-65 PRIVATE KEY"
 )
 
 type FileRecord struct {
@@ -78,25 +82,37 @@ type Payload struct {
 	MMProjFiles []string       `json:"mmproj_files,omitempty"`
 }
 
-// Attestation is an independent third-party Ed25519 co-signature over a
-// manifest's canonical payload (e.g. a security auditor or community verifier
-// attesting that weights match upstream safetensors and passed GGUF safety scans).
+// Attestation is an independent third-party hybrid (Ed25519 + NIST FIPS 204
+// ML-DSA-65) co-signature over a manifest's canonical payload.
 type Attestation struct {
-	Auditor       string `json:"auditor"`
-	Statement     string `json:"statement"`
-	CreatedAt     string `json:"created_at"`
-	PubKeyEd25519 string `json:"pubkey_ed25519"`
-	Signature     string `json:"signature"`
+	Auditor          string `json:"auditor"`
+	Statement        string `json:"statement"`
+	CreatedAt        string `json:"created_at"`
+	PubKeyEd25519    string `json:"pubkey_ed25519"`
+	Signature        string `json:"signature"`
+	PubKeyMLDSA65    string `json:"pubkey_mldsa65,omitempty"`
+	SignatureMLDSA65 string `json:"signature_mldsa65,omitempty"`
 }
 
 type SignedManifest struct {
-	Payload       Payload       `json:"payload"`
-	Publisher     string        `json:"publisher,omitempty"`
-	PubKeyEd25519 string        `json:"pubkey_ed25519"`
-	Signature     string        `json:"signature"`
-	Attestations  []Attestation `json:"attestations,omitempty"`
+	Payload          Payload       `json:"payload"`
+	Publisher        string        `json:"publisher,omitempty"`
+	PubKeyEd25519    string        `json:"pubkey_ed25519"`
+	Signature        string        `json:"signature"`
+	PubKeyMLDSA65    string        `json:"pubkey_mldsa65,omitempty"`
+	SignatureMLDSA65 string        `json:"signature_mldsa65,omitempty"`
+	Attestations     []Attestation `json:"attestations,omitempty"`
 }
 
+// HasPQSignature reports whether m carries a NIST FIPS 204 ML-DSA-65 signature.
+func (m *SignedManifest) HasPQSignature() bool {
+	return m != nil && m.PubKeyMLDSA65 != "" && m.SignatureMLDSA65 != ""
+}
+
+// GenerateKeypair creates a hybrid Ed25519 + NIST FIPS 204 ML-DSA-65 key bundle
+// stored as two PEM blocks in privOutPath (0600) and returns the base64 Ed25519
+// public key. Legacy callers continue working unchanged while all new signatures
+// automatically gain post-quantum protection.
 func GenerateKeypair(privOutPath string) (string, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -106,11 +122,20 @@ func GenerateKeypair(privOutPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	block := pem.EncodeToMemory(&pem.Block{
+	pqPriv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return "", fmt.Errorf("generate ML-DSA-65 key: %w", err)
+	}
+	var buf bytes.Buffer
+	buf.Write(pem.EncodeToMemory(&pem.Block{
 		Type:  "PRIVATE KEY",
 		Bytes: der,
-	})
-	if err := os.WriteFile(privOutPath, block, 0o600); err != nil {
+	}))
+	buf.Write(pem.EncodeToMemory(&pem.Block{
+		Type:  pemTypeMLDSA65Key,
+		Bytes: pqPriv.Bytes(),
+	}))
+	if err := os.WriteFile(privOutPath, buf.Bytes(), 0o600); err != nil {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(pub), nil
@@ -178,25 +203,66 @@ func canonicalJSON(p Payload) ([]byte, error) {
 	return json.Marshal(normalized)
 }
 
-// LoadPrivateKey loads an Ed25519 PKCS#8 private key from a PEM file.
+// LoadPrivateKey loads the Ed25519 PKCS#8 private key from a PEM file
+// (whether classical-only or hybrid Ed25519 + ML-DSA-65).
 func LoadPrivateKey(privPEMPath string) (ed25519.PrivateKey, error) {
+	edPriv, _, err := LoadHybridKey(privPEMPath)
+	return edPriv, err
+}
+
+// LoadHybridKey loads an Ed25519 private key and optional NIST FIPS 204
+// ML-DSA-65 private key from a multi-block PEM file.
+func LoadHybridKey(privPEMPath string) (ed25519.PrivateKey, *mldsa.PrivateKey, error) {
 	pemBytes, err := os.ReadFile(privPEMPath)
 	if err != nil {
-		return nil, fmt.Errorf("read private key: %w", err)
+		return nil, nil, fmt.Errorf("read private key: %w", err)
 	}
-	blk, _ := pem.Decode(pemBytes)
-	if blk == nil {
-		return nil, errors.New("invalid PEM private key")
+	var edPriv ed25519.PrivateKey
+	var pqPriv *mldsa.PrivateKey
+	rest := pemBytes
+	for len(rest) > 0 {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		switch blk.Type {
+		case "PRIVATE KEY":
+			keyAny, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse PKCS8 key: %w", err)
+			}
+			priv, ok := keyAny.(ed25519.PrivateKey)
+			if !ok {
+				return nil, nil, errors.New("key is not Ed25519")
+			}
+			edPriv = priv
+		case pemTypeMLDSA65Key:
+			sk, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), blk.Bytes)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse ML-DSA-65 key: %w", err)
+			}
+			pqPriv = sk
+		}
 	}
-	keyAny, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+	if len(edPriv) == 0 {
+		return nil, nil, errors.New("invalid PEM private key (missing Ed25519 PRIVATE KEY block)")
+	}
+	return edPriv, pqPriv, nil
+}
+
+// PubKeysFromPEM returns the base64-encoded Ed25519 and (optional) ML-DSA-65
+// public keys for the key bundle at privPEMPath.
+func PubKeysFromPEM(privPEMPath string) (edPubB64, pqPubB64 string, err error) {
+	edPriv, pqPriv, err := LoadHybridKey(privPEMPath)
 	if err != nil {
-		return nil, fmt.Errorf("parse PKCS8 key: %w", err)
+		return "", "", err
 	}
-	priv, ok := keyAny.(ed25519.PrivateKey)
-	if !ok {
-		return nil, errors.New("key is not Ed25519")
+	edPubB64 = base64.StdEncoding.EncodeToString(edPriv.Public().(ed25519.PublicKey))
+	if pqPriv != nil {
+		pqPubB64 = base64.StdEncoding.EncodeToString(pqPriv.PublicKey().Bytes())
 	}
-	return priv, nil
+	return edPubB64, pqPubB64, nil
 }
 
 func Sign(p Payload, privPEMPath string, publisher string) (*SignedManifest, error) {
@@ -207,7 +273,7 @@ func Sign(p Payload, privPEMPath string, publisher string) (*SignedManifest, err
 		p.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 
-	priv, err := LoadPrivateKey(privPEMPath)
+	priv, pqPriv, err := LoadHybridKey(privPEMPath)
 	if err != nil {
 		return nil, err
 	}
@@ -219,12 +285,21 @@ func Sign(p Payload, privPEMPath string, publisher string) (*SignedManifest, err
 	sig := ed25519.Sign(priv, msg)
 	pub := priv.Public().(ed25519.PublicKey)
 
-	return &SignedManifest{
+	out := &SignedManifest{
 		Payload:       p,
 		Publisher:     publisher,
 		PubKeyEd25519: base64.StdEncoding.EncodeToString(pub),
 		Signature:     base64.StdEncoding.EncodeToString(sig),
-	}, nil
+	}
+	if pqPriv != nil {
+		pqSig, err := pqPriv.Sign(rand.Reader, msg, &mldsa.Options{Context: MLDSAContext})
+		if err != nil {
+			return nil, fmt.Errorf("ML-DSA-65 sign: %w", err)
+		}
+		out.PubKeyMLDSA65 = base64.StdEncoding.EncodeToString(pqPriv.PublicKey().Bytes())
+		out.SignatureMLDSA65 = base64.StdEncoding.EncodeToString(pqSig)
+	}
+	return out, nil
 }
 
 func attestationSigningMessage(p Payload, auditor, statement, createdAt string) ([]byte, error) {
@@ -256,7 +331,7 @@ func AddAttestation(m *SignedManifest, privPEMPath, auditor, statement string) (
 	if statement == "" {
 		statement = "weights verified; GGUF safety scan clean"
 	}
-	priv, err := LoadPrivateKey(privPEMPath)
+	priv, pqPriv, err := LoadHybridKey(privPEMPath)
 	if err != nil {
 		return nil, err
 	}
@@ -274,8 +349,41 @@ func AddAttestation(m *SignedManifest, privPEMPath, auditor, statement string) (
 		PubKeyEd25519: base64.StdEncoding.EncodeToString(pub),
 		Signature:     base64.StdEncoding.EncodeToString(sig),
 	}
+	if pqPriv != nil {
+		pqSig, err := pqPriv.Sign(rand.Reader, msg, &mldsa.Options{Context: MLDSAContext})
+		if err != nil {
+			return nil, fmt.Errorf("ML-DSA-65 attest sign: %w", err)
+		}
+		att.PubKeyMLDSA65 = base64.StdEncoding.EncodeToString(pqPriv.PublicKey().Bytes())
+		att.SignatureMLDSA65 = base64.StdEncoding.EncodeToString(pqSig)
+	}
 	m.Attestations = append(m.Attestations, att)
 	return &att, nil
+}
+
+func verifyMLDSA65(pubB64, sigB64 string, msg []byte) error {
+	if pubB64 == "" && sigB64 == "" {
+		return nil
+	}
+	if pubB64 == "" || sigB64 == "" {
+		return errors.New("incomplete ML-DSA-65 signature (missing pubkey or signature)")
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil {
+		return fmt.Errorf("invalid ML-DSA-65 public key encoding: %w", err)
+	}
+	pk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pubBytes)
+	if err != nil {
+		return fmt.Errorf("invalid ML-DSA-65 public key: %w", err)
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil {
+		return fmt.Errorf("invalid ML-DSA-65 signature encoding: %w", err)
+	}
+	if err := mldsa.Verify(pk, msg, sigBytes, &mldsa.Options{Context: MLDSAContext}); err != nil {
+		return fmt.Errorf("ML-DSA-65 post-quantum signature verification FAILED: %w", err)
+	}
+	return nil
 }
 
 // VerifyAttestations checks every co-signature attached to m, returning the
@@ -300,11 +408,15 @@ func VerifyAttestations(m *SignedManifest) (valid []Attestation, invalidCount in
 			invalidCount++
 			continue
 		}
-		if ed25519.Verify(ed25519.PublicKey(pubBytes), msg, sigBytes) {
-			valid = append(valid, att)
-		} else {
+		if !ed25519.Verify(ed25519.PublicKey(pubBytes), msg, sigBytes) {
 			invalidCount++
+			continue
 		}
+		if err := verifyMLDSA65(att.PubKeyMLDSA65, att.SignatureMLDSA65, msg); err != nil {
+			invalidCount++
+			continue
+		}
+		valid = append(valid, att)
 	}
 	return valid, invalidCount
 }
@@ -335,6 +447,9 @@ func Verify(m *SignedManifest, pinnedPubKeyB64 string) error {
 	}
 	if !ed25519.Verify(ed25519.PublicKey(pubBytes), msg, sigBytes) {
 		return errors.New("Ed25519 signature verification FAILED (manifest tampered)")
+	}
+	if err := verifyMLDSA65(m.PubKeyMLDSA65, m.SignatureMLDSA65, msg); err != nil {
+		return err
 	}
 	return nil
 }

@@ -94,7 +94,7 @@ func renderSporeHero(prof hw.Profile, modelCount int, totalDisk int64, lt stats.
 		colMint, ansiReset, m4, colMuted, ansiReset, libLine, colMint, ansiReset)
 	fmt.Printf("  %s│%s %s  %sSwarm   %s  %s  %s│%s\n",
 		colMint, ansiReset, m5, colMuted, ansiReset, swarmLine, colMint, ansiReset)
-	fmt.Printf("  %s│%s %s  %sTrust   %s  %sBEP-52%s · %sEd25519%s · %sTOFU%s · %sP2P + HF%s        %s│%s\n",
+	fmt.Printf("  %s│%s %s  %sTrust   %s  %sML-DSA-65%s · %sML-KEM-768%s · %sBEP-52%s · %s5ms Scan%s  %s│%s\n",
 		colMint, ansiReset, m6, colMuted, ansiReset, colMint, ansiReset, colGlow, ansiReset, colLav, ansiReset, colAmber, ansiReset, colMint, ansiReset)
 	fmt.Printf("  %s│%s %s  %-50s  %s│%s\n",
 		colMint, ansiReset, m7, "", colMint, ansiReset)
@@ -133,8 +133,8 @@ func cmdTUI() error {
 
 		renderSporeHero(prof, len(models), totalDisk, lt)
 		fmt.Println()
-		renderMenuItem("1", "Get, Search & Run", "search P2P + Hugging Face, paste URL, or run local models")
-		renderMenuItem("2", "Share / Publish Model", "LAN, global P2P magnet, or signed release mint")
+		renderMenuItem("1", "Get, Search & Run", "search P2P + HF, paste spore:// link, or run local models")
+		renderMenuItem("2", "Share / PQ GPU Mesh", "PQ encrypted AirDrop, LAN GPU tunnel, global P2P, or mint")
 		renderMenuItem("3", "Seed My Library", "zero-copy LM Studio / Ollama / HF seeding & daemon")
 		renderMenuItem("4", "Settings & Runner", "upload cap, LM Studio save bridge, GPU runner & swarms")
 		fmt.Printf("\n    %s[q]%s  %sQuit%s   %s·  Tip: run `spore <model>` or `spore serve <model>` from CLI%s\n\n",
@@ -559,13 +559,23 @@ func tuiPickQuant(reader *bufio.Reader, prof hw.Profile, target string) (string,
 }
 
 func tuiReceiveModel(reader *bufio.Reader, prof hw.Profile) error {
-	renderSectionHeader("Receive / Pull from URL, Magnet, or Manifest")
-	fmt.Printf("  %sPaste a LAN share URL (http://192.168.x.x:7881), a global magnet:? link,%s\n", colMuted, ansiReset)
-	fmt.Printf("  %sa Hugging Face repo (org/repo), or a local .manifest.json.%s\n\n", colMuted, ansiReset)
+	renderSectionHeader("Receive / Pull / Connect from Link, Magnet, or Manifest")
+	fmt.Printf("  %sPaste a PQ private share (spore://...), a PQ GPU tunnel (spore+gpu://...),%s\n", colMuted, ansiReset)
+	fmt.Printf("  %sa global magnet:? link, a Hugging Face repo (org/repo), or a .manifest.json.%s\n\n", colMuted, ansiReset)
 
-	target := strings.Trim(promptLine(reader, "  URL / magnet / target (Enter to go back): "), `"'`)
+	target := strings.Trim(promptLine(reader, "  Link / magnet / target (Enter to go back): "), `"'`)
 	if target == "" {
 		return nil
+	}
+	low := strings.ToLower(target)
+	if strings.HasPrefix(low, "spore+gpu://") {
+		return cmdConnect([]string{target})
+	}
+	if strings.HasPrefix(low, "spore://") {
+		if err := ensureFirstTimeSaveDir(reader); err != nil {
+			return err
+		}
+		return cmdPull([]string{target})
 	}
 	return tuiTargetActionMenu(reader, prof, target, "direct")
 }
@@ -670,36 +680,51 @@ func localPresetKey(m discoveredGGUF) string {
 	return m.Path
 }
 
-// tuiShareAndPublish unifies direct P2P sharing (LAN + Global Internet) and
-// publisher release minting (for fine-tuners, quantizers, and labs) under [2].
+// tuiShareAndPublish unifies Post-Quantum private sharing (AirDrop for models &
+// any file), PQ LAN GPU sharing/connecting, public Global P2P sharing, and
+// hybrid Ed25519 + ML-DSA-65 release minting under [2].
 func tuiShareAndPublish(reader *bufio.Reader, models []discoveredGGUF) error {
-	renderSectionHeader("Share / Publish a Model")
-	renderMenuItem("1", "Share over LAN (Fastest)", "1-command machine-to-machine transfer at gigabit speed")
-	renderMenuItem("2", "Share Globally (Internet)", "public P2P DHT + trackers + worldwide magnet command")
-	renderMenuItem("3", "Publish Signed Release", "mint Ed25519 manifest + BEP-52 .torrent (local or HF)")
-	renderMenuItem("4", "Share via Remote Relay", "strict-NAT corporate / team relay handoff")
+	renderSectionHeader("Share / PQ GPU Mesh / Publish")
+	renderMenuItem("1", "Private PQ Share (LAN)", "TLS 1.3 ML-KEM-768 encrypted AirDrop for any model, dataset, or file")
+	renderMenuItem("2", "Share Desktop GPU (PQ)", "expose this PC's GPU over a PQ TLS tunnel for MacBook / team")
+	renderMenuItem("3", "Connect to Remote PQ GPU", "paste a spore+gpu:// link -> local OpenAI + Anthropic endpoint")
+	renderMenuItem("4", "Public Global P2P Share", "BitTorrent v2 DHT + trackers + worldwide magnet (ML-DSA-65 signed)")
+	renderMenuItem("5", "Publish Signed Release", "mint hybrid Ed25519 + ML-DSA-65 manifest + BEP-52 .torrent")
+	renderMenuItem("6", "Share via Remote Relay", "strict-NAT corporate / team relay handoff")
 	fmt.Println()
 
-	mode := promptLine(reader, "  Action [1-4, Enter to go back]: ")
+	mode := promptLine(reader, "  Action [1-6, Enter to go back]: ")
 	if mode == "" {
 		return nil
 	}
 	switch mode {
 	case "1":
-		return tuiPickAndShare(reader, models, false, false)
+		return tuiPickAndShare(reader, models, false, false, false)
 	case "2":
-		return tuiPickAndShare(reader, models, true, false)
+		return tuiPickAndShare(reader, models, false, false, true)
 	case "3":
-		return tuiMintWizard(reader)
+		link := strings.Trim(promptLine(reader, "  Paste spore+gpu:// link (Enter to cancel): "), `"'`)
+		if link == "" {
+			return nil
+		}
+		return cmdConnect([]string{link})
 	case "4":
-		return tuiPickAndShare(reader, models, false, true)
+		return tuiPickAndShare(reader, models, true, false, false)
+	case "5":
+		return tuiMintWizard(reader)
+	case "6":
+		return tuiPickAndShare(reader, models, false, true, false)
 	default:
 		return nil
 	}
 }
 
-func tuiPickAndShare(reader *bufio.Reader, models []discoveredGGUF, globalMode, remoteMode bool) error {
-	fmt.Printf("\n  %sPick a local .gguf by number, or paste/drag-and-drop any file or folder:%s\n\n", colMuted, ansiReset)
+func tuiPickAndShare(reader *bufio.Reader, models []discoveredGGUF, globalMode, remoteMode, serveGPUMode bool) error {
+	if serveGPUMode {
+		fmt.Printf("\n  %sPick a local .gguf model to serve over your Post-Quantum LAN GPU tunnel:%s\n\n", colMuted, ansiReset)
+	} else {
+		fmt.Printf("\n  %sPick a local .gguf by number, or paste/drag-and-drop ANY file or folder:%s\n\n", colMuted, ansiReset)
+	}
 	limit := len(models)
 	if limit > 20 {
 		limit = 20
@@ -728,6 +753,9 @@ func tuiPickAndShare(reader *bufio.Reader, models []discoveredGGUF, globalMode, 
 	}
 
 	var args []string
+	if serveGPUMode {
+		args = append(args, "--serve")
+	}
 	if globalMode {
 		args = append(args, "--global")
 	}

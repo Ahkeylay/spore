@@ -33,6 +33,7 @@ import (
 	"spore/internal/hw"
 	"spore/internal/manifest"
 	"spore/internal/ollama"
+	"spore/internal/pqnet"
 	"spore/internal/resolver"
 	"spore/internal/runner"
 	"spore/internal/swarm"
@@ -85,6 +86,8 @@ func main() {
 		err = cmdTUI()
 	case "share":
 		err = cmdShare(args)
+	case "connect":
+		err = cmdConnect(args)
 	case "keygen":
 		err = cmdKeygen(args)
 	case "mint":
@@ -162,15 +165,18 @@ func main() {
 }
 
 func usage() {
-	fmt.Print(`spore — GGUF-aware BitTorrent v2 launcher & inference-tied seeder
+	fmt.Print(`spore — post-quantum private mesh, GPU sharing & safety layer for open-source AI
 
 Usage:
   spore                                                  # launch 4-flow interactive TUI
-  spore <query | org/repo | url | local.gguf>            # smart shorthand: search, pull, or chat
-  spore share      [--global] <file-or-dir>              # 1-command LAN or global P2P model share
-  spore pull       [flags] <target[:QUANT|:auto]>        # P2P swarm -> OpenFace -> HF (auto-seeds back!)
-  spore serve      [flags] <model> [--port 11435]        # clean OpenAI API for Pi, Cursor, Open WebUI, etc.
-  spore chat       [flags] <local.gguf | target[:auto]>  # lean built-in terminal chat to test/use models
+  spore <query | org/repo | spore:// | local.gguf>       # smart shorthand: search, pull, connect, or chat
+  spore share      <file-or-dir>                         # PQ-encrypted private share (TLS 1.3 ML-KEM-768)
+  spore share      --serve <model.gguf>                  # PQ-encrypted LAN GPU tunnel for MacBook / team
+  spore share      --global <file-or-dir>                # public BitTorrent v2 P2P share + global magnet
+  spore connect    "spore+gpu://<host>:<port>#<pin>.<t>" # connect harnesses to a remote PQ desktop GPU
+  spore pull       [flags] <target[:QUANT|:auto]>        # PQ share -> P2P -> OpenFace -> HF (5ms GGUF scan)
+  spore serve      [flags] <model> [--port 11435]        # OpenAI + Anthropic API for Pi, Cursor, Claude Code, etc.
+  spore chat       [flags] <local.gguf | target[:auto]>  # lean built-in terminal chat to verify/use models
   spore run        [flags] <target[:QUANT|:auto]> [-- <runner args...>]
   spore search     [query] [--index URL] [--json]        # live search across P2P swarms + Hugging Face GGUFs
   spore info       [flags] <target[:QUANT]>              # release card, VRAM fit; --readme previews README.md
@@ -217,14 +223,30 @@ func checkTOFU(m *manifest.SignedManifest, explicitPin bool, allowKeyChange bool
 		if pinned, ok := kr.Get(org); ok && pinned != m.PubKeyEd25519 {
 			fmt.Fprintf(os.Stderr, "[spore] --allow-key-change: updating pinned key for %s\n", org)
 		}
-		return kr.Pin(org, m.PubKeyEd25519)
+		if err := kr.Pin(org, m.PubKeyEd25519); err != nil {
+			return err
+		}
+		if m.PubKeyMLDSA65 != "" {
+			return kr.PinPQ(org, m.PubKeyMLDSA65)
+		}
+		return nil
 	}
 	status, err := kr.CheckOrPin(org, m.PubKeyEd25519)
 	if err != nil {
 		return err
 	}
+	pqStatus, err := kr.CheckOrPinPQ(org, m.PubKeyMLDSA65)
+	if err != nil {
+		return err
+	}
 	if status == manifest.KeyStatusPinned {
-		fmt.Fprintf(os.Stderr, "[spore] TOFU: pinned publisher key for %s (trust on first use)\n", org)
+		if m.HasPQSignature() {
+			fmt.Fprintf(os.Stderr, "[spore] TOFU: pinned hybrid Ed25519 + ML-DSA-65 (FIPS 204) publisher keys for %s\n", org)
+		} else {
+			fmt.Fprintf(os.Stderr, "[spore] TOFU: pinned publisher key for %s (trust on first use)\n", org)
+		}
+	} else if pqStatus == manifest.KeyStatusPinned {
+		fmt.Fprintf(os.Stderr, "[spore] TOFU: upgraded %s pin with NIST FIPS 204 ML-DSA-65 post-quantum key\n", org)
 	}
 	return nil
 }
@@ -245,8 +267,12 @@ func cmdKeygen(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Saved private key -> %s\n", *out)
-	fmt.Printf("Public key (base64, share publicly): %s\n", pub)
+	_, pqPub, _ := manifest.PubKeysFromPEM(*out)
+	fmt.Printf("Saved hybrid private key (Ed25519 + NIST FIPS 204 ML-DSA-65) -> %s\n", *out)
+	fmt.Printf("Ed25519 public key (base64): %s\n", pub)
+	if pqPub != "" {
+		fmt.Printf("ML-DSA-65 post-quantum key : %.32s... (%d bytes)\n", pqPub, len(pqPub))
+	}
 	return nil
 }
 
@@ -417,7 +443,11 @@ func cmdVerify(args []string) error {
 	if err := manifest.Verify(m, *trusted); err != nil {
 		return err
 	}
-	fmt.Printf("[OK] Ed25519 signature valid for %s (pubkey=%s)\n", m.Payload.ModelID, m.PubKeyEd25519)
+	if m.HasPQSignature() {
+		fmt.Printf("[OK] Hybrid Ed25519 + NIST FIPS 204 ML-DSA-65 post-quantum signature valid for %s (pubkey=%s)\n", m.Payload.ModelID, m.PubKeyEd25519)
+	} else {
+		fmt.Printf("[OK] Ed25519 signature valid for %s (pubkey=%s)\n", m.Payload.ModelID, m.PubKeyEd25519)
+	}
 	if validAtts, invalidAtts := manifest.VerifyAttestations(m); len(validAtts) > 0 || invalidAtts > 0 {
 		fmt.Printf("[OK] Community attestations: %d verified (%d invalid)\n", len(validAtts), invalidAtts)
 		for _, a := range validAtts {
@@ -533,6 +563,28 @@ func cmdPull(args []string) error {
 			fmt.Printf("MMProj GGUF  -> %s\n", pulled.LocalMMProjPath)
 		}
 		printAndRecordSession(swarm.SessionStats{DownloadedBytes: pulled.BytesDownloaded}, 1)
+		return nil
+	}
+
+	if pqnet.IsPQShareURL(rawTarget) {
+		pqRes, perr := pullFromPQShare(ctx, rawTarget, q, *mmproj, *saveDir, *trusted, *allowKeyChange, *skipSHA)
+		if perr != nil {
+			return perr
+		}
+		if pqRes.LocalPrimaryPath != "" {
+			if strings.HasSuffix(strings.ToLower(pqRes.LocalPrimaryPath), ".gguf") {
+				fmt.Printf("Primary GGUF -> %s\n", pqRes.LocalPrimaryPath)
+			} else {
+				fmt.Printf("Saved File   -> %s\n", pqRes.LocalPrimaryPath)
+			}
+		}
+		if pqRes.LocalMMProjPath != "" {
+			fmt.Printf("MMProj GGUF  -> %s\n", pqRes.LocalMMProjPath)
+		}
+		if len(pqRes.SavedFiles) > 1 {
+			fmt.Printf("Total Files  -> %d saved under %s\n", len(pqRes.SavedFiles), *saveDir)
+		}
+		recordPQPullSession(pqRes.BytesDownloaded)
 		return nil
 	}
 
@@ -913,6 +965,23 @@ func prepareModelForExecution(ctx context.Context, opts execPullOpts) (*prepared
 					return
 				}
 				printAndRecordSession(swarm.SessionStats{DownloadedBytes: pulled.BytesDownloaded}, 1)
+			},
+		}, nil
+	}
+
+	if pqnet.IsPQShareURL(opts.RawTarget) {
+		pqRes, perr := pullFromPQShare(ctx, opts.RawTarget, opts.Quant, opts.WantMMProj, opts.SaveDir, opts.TrustedPubKey, opts.AllowKeyChange, opts.SkipSHA)
+		if perr != nil {
+			return nil, perr
+		}
+		if pqRes.LocalPrimaryPath == "" {
+			return nil, fmt.Errorf("PQ share did not contain a runnable file")
+		}
+		return &preparedModel{
+			ModelPath:  pqRes.LocalPrimaryPath,
+			MMProjPath: pqRes.LocalMMProjPath,
+			Cleanup: func() {
+				recordPQPullSession(pqRes.BytesDownloaded)
 			},
 		}, nil
 	}
@@ -1735,7 +1804,14 @@ func handleSmartShorthand(first string, rest []string) error {
 	if st, err := os.Stat(target); err == nil && !st.IsDir() {
 		return cmdChat(append([]string{target}, rest...))
 	}
-	// 2. Direct URL, magnet, or org/repo target
+	// 2. Post-quantum share or GPU tunnel links (`spore://` / `spore+gpu://`)
+	if strings.HasPrefix(low, "spore+gpu://") {
+		return cmdConnect(append([]string{target}, rest...))
+	}
+	if strings.HasPrefix(low, "spore://") {
+		return cmdPull(append([]string{target}, rest...))
+	}
+	// 3. Direct URL, magnet, or org/repo target
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") ||
 		strings.HasPrefix(low, "magnet:") || strings.HasPrefix(low, "hf://") {
 		return cmdChat(append([]string{target}, rest...))
